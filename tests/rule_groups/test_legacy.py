@@ -158,6 +158,23 @@ second"""
     assert 'message="""first\n\nsecond"""' in result.source
 
 
+def test_event_logs_rewrite_ends_comments_only_at_newlines(config) -> None:
+    source = """# @version 0.3.10
+event Message:
+    value: uint256
+
+@external
+def f():
+    log Message(
+        1  # note\f + 2
+    )
+"""
+
+    result = apply_rules(source, config(source_version="0.3.10", select=frozenset({"VY112"})))
+
+    assert "        value=1\n" in result.source
+
+
 def test_natspec_strictness_removes_unknown_params_and_customizes_unknown_tags(config) -> None:
     source = '''# @version 0.3.10
 """

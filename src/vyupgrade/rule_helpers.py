@@ -15,6 +15,7 @@ from .source import (
     line_number,
     line_offsets as line_offsets,
     line_starts_in_code,
+    lone_cr_as_lf,
     span_is_code,
 )
 from .versions import MigrationContext, VyperVersion
@@ -58,27 +59,25 @@ def innermost_non_overlapping(
 
 def strip_arg_comments(raw_args: str) -> str:
     """Drop comments and blank lines, leaving string literal contents intact."""
-    mask = code_mask(raw_args)
+    text = lone_cr_as_lf(raw_args)
+    mask = code_mask(text)
     lines: list[str] = []
     start = 0
-    for raw_line in raw_args.splitlines(keepends=True):
-        body = raw_line.rstrip("\r\n")
-        ending = raw_line[len(body) :]
+    for line in text.split("\n"):
         comment_start = next(
             (
                 index
-                for index, char in enumerate(body)
+                for index, char in enumerate(line)
                 if char == "#" and (start + index == 0 or mask[start + index - 1])
             ),
             None,
         )
-        if comment_start is not None:
-            body = body[:comment_start]
+        body = line if comment_start is None else line[:comment_start]
         in_string = start > 0 and not mask[start - 1]
         if body.strip() or in_string:
-            lines.append(body + ending)
-        start += len(raw_line)
-    return "".join(lines)
+            lines.append(body)
+        start += len(line) + 1
+    return "\n".join(lines)
 
 
 def has_line_comment(text: str) -> bool:
