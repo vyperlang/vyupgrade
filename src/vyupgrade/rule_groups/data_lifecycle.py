@@ -705,6 +705,9 @@ def _ordered_struct_args(
     field_order = list(struct_fields)
     stripped = raw_inner.strip()
     if "\n" in raw_inner and _has_line_comment(raw_inner):
+        mask = code_mask(raw_inner)
+        if any(char in "\r\n" and not mask[index] for index, char in enumerate(raw_inner)):
+            return None
         if _has_inline_comment(raw_inner):
             return None
         sep = ":" if stripped.startswith("{") and stripped.endswith("}") else "="

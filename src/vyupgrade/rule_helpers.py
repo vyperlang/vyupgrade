@@ -57,31 +57,33 @@ def innermost_non_overlapping(
 
 
 def strip_arg_comments(raw_args: str) -> str:
+    """Drop comments and blank lines, leaving string literal contents intact."""
+    mask = code_mask(raw_args)
     lines: list[str] = []
-    for raw_line in raw_args.splitlines():
-        line = raw_line
-        mask = code_mask(line)
+    start = 0
+    for raw_line in raw_args.splitlines(keepends=True):
+        body = raw_line.rstrip("\r\n")
+        ending = raw_line[len(body) :]
         comment_start = next(
             (
                 index
-                for index, char in enumerate(line)
-                if char == "#" and (index == 0 or mask[index - 1])
+                for index, char in enumerate(body)
+                if char == "#" and (start + index == 0 or mask[start + index - 1])
             ),
             None,
         )
         if comment_start is not None:
-            line = line[:comment_start]
-        if line.strip():
-            lines.append(line)
-    return "\n".join(lines)
+            body = body[:comment_start]
+        in_string = start > 0 and not mask[start - 1]
+        if body.strip() or in_string:
+            lines.append(body + ending)
+        start += len(raw_line)
+    return "".join(lines)
 
 
 def has_line_comment(text: str) -> bool:
-    for line in text.splitlines():
-        mask = code_mask(line)
-        if any(char == "#" and (index == 0 or mask[index - 1]) for index, char in enumerate(line)):
-            return True
-    return False
+    mask = code_mask(text)
+    return any(char == "#" and (index == 0 or mask[index - 1]) for index, char in enumerate(text))
 
 
 def function_start_at_line(facts: SourceFacts, line_no: int) -> int | None:
