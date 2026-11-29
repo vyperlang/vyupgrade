@@ -477,6 +477,27 @@ def f(strategy: StrategyParams) -> StrategyParams:
     assert "# NOTE: keep old activation time" in result.source
 
 
+def test_struct_constructor_with_comments_leaves_multiline_strings_alone(config) -> None:
+    source = '''# @version 0.3.10
+struct Note:
+    text: String[32]
+    count: uint256
+
+@external
+def f() -> Note:
+    return Note({
+        # NOTE: the string spans lines
+        count: 1,
+        text: """first
+count: 2""",
+    })
+'''
+
+    result = apply_rules(source, config(source_version="0.3.10", select=frozenset({"VY060"})))
+
+    assert result.source == source
+
+
 def test_struct_constructor_casts_integer_field_arguments(config) -> None:
     source = """# @version 0.2.7
 struct SwapData:

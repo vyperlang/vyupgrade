@@ -704,12 +704,16 @@ def _ordered_struct_args(
 ) -> str | None:
     field_order = list(struct_fields)
     stripped = raw_inner.strip()
-    if "\n" in raw_inner and _has_line_comment(raw_inner):
-        if _has_inline_comment(raw_inner):
+    text = lone_cr_as_lf(raw_inner)
+    if "\n" in text and _has_line_comment(text):
+        mask = code_mask(text)
+        if any(char == "\n" and not mask[index] for index, char in enumerate(text)):
+            return None
+        if _has_inline_comment(text):
             return None
         sep = ":" if stripped.startswith("{") and stripped.endswith("}") else "="
         commented = _ordered_commented_struct_args(
-            stripped,
+            text.strip(),
             sep,
             field_order,
             struct_fields,
@@ -753,7 +757,7 @@ def _split_struct_pair(raw: str, sep: str) -> tuple[str, str] | None:
 
 
 def _has_inline_comment(text: str) -> bool:
-    for line in text.splitlines():
+    for line in text.split("\n"):
         stripped = line.lstrip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -774,7 +778,7 @@ def _ordered_commented_struct_args(
     records: list[tuple[str, str, list[str]]] = []
     pending_comments: list[str] = []
     indent = ""
-    for line in body.splitlines():
+    for line in body.split("\n"):
         if not line.strip():
             continue
         stripped_line = line.strip()
