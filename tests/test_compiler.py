@@ -11,6 +11,8 @@ import pytest
 from vyupgrade.compiler import (
     ARCHIVE_TARGET_FLOOR,
     CompileResult,
+    CompilerAdapterInvocation,
+    CompilerHooks,
     OverlayLayoutConflictError,
     TargetOverlay,
     ProjectEnvironmentError,
@@ -886,6 +888,47 @@ def test_failed_provisioning_does_not_start_the_adapter(tmp_path, monkeypatch) -
     assert process.error == (
         "compiler environment provisioning failed to start: network is unreachable"
     )
+
+
+def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\n")
+
+    def refuse(environment: Path, steps: list[list[str]]) -> list[list[str]]:
+        raise ProjectEnvironmentError("wheel policy refused the environment")
+
+    def unexpected(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        pytest.fail("adapter started after provisioning was refused")
+
+    config = Config(paths=(contract,), compiler_hooks=CompilerHooks(refuse, unexpected))
+    result = compile_source_file(contract, config, "0.4.3")
+
+    assert result.failure_origin == "environment"
+    assert "wheel policy refused" in (result.stderr or "")
+    assert not result.compiler_started
+
+
+@pytest.mark.parametrize(
+    ("error", "origin"),
+    [(FileNotFoundError("missing launcher"), "launch"), (subprocess.TimeoutExpired("launcher", 1), "timeout")],
+)
+def test_adapter_hook_preserves_process_failures(
+    tmp_path: Path, error: OSError | subprocess.TimeoutExpired, origin: FailureOrigin
+) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\n")
+
+    def run(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        assert invocation.timeout > 1
+        raise error
+
+    config = Config(
+        paths=(contract,), source_vyper="vyper", compiler_timeout=1, compiler_hooks=CompilerHooks(run_adapter=run)
+    )
+    result = compile_source_file(contract, config, "0.4.3")
+
+    assert result.failure_origin == origin
+    assert not result.compiler_started
 
 
 def test_explicit_compiler_is_not_provisioned(tmp_path, monkeypatch) -> None:

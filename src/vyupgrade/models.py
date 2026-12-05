@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from .compiler import ImportClosure
+    from .compiler import CompilerHooks, ImportClosure
 
 
 FailureOrigin = Literal[
@@ -409,6 +409,7 @@ class Config:
     source_ast: dict[str, Any] | None = None
     source_snapshot: ImportClosure | None = None
     strip_pragma: bool = False
+    compiler_hooks: CompilerHooks | None = None
 
 
 @dataclass(frozen=True)
