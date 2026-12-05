@@ -223,6 +223,33 @@ network-timeout = 300
 - `8` — the post-write test command failed, timed out, or could not start.
 - `9` — migration planning or the rollback-aware write transaction failed.
 
+## Embedding in Python
+
+Pass `compiler_hooks=CompilerHooks(...)` to `vyupgrade.cli.main(argv, ...)` or
+set it on `vyupgrade.models.Config` when calling compiler functions directly.
+Import `CompilerHooks` from `vyupgrade.compiler`. Both hooks are optional.
+
+- `provisioning_steps(environment, default_steps)` receives the environment
+  directory and the default provisioning commands as lists of arguments.
+  Return an iterable of commands to run. A generator can inspect the environment
+  between commands. Commands share the provisioning timeout and run under the
+  environment's provisioning lock. Raise `ProjectEnvironmentError` from
+  `vyupgrade.compiler` to reject provisioning. Environments are cached for the
+  lifetime of the Python process. Reuse the same `CompilerHooks` instance while
+  the provisioning policy stays fixed, and create a new instance when it changes.
+- `run_adapter(invocation)` receives a `CompilerAdapterInvocation` and returns
+  a `subprocess.CompletedProcess[str]` with captured output. Use `invocation.run()`
+  to launch the adapter, or `invocation.run(argv=wrapped_argv)` to retain its working
+  directory, environment, timeout and output capture with a wrapped command.
+  To redirect the adapter's result file, use
+  `dataclasses.replace(invocation, result_path=other_path)` and the resulting
+  `argv`. Move the result back to the original `invocation.result_path` before
+  returning or propagating a timeout, if a result was written. Signal timeouts
+  with `subprocess.TimeoutExpired` and launch failures with `OSError`.
+
+The adapter hook covers source, target and archive compiler launches.
+Project discovery, interpreter selection and lock checks still run separately.
+
 ## Coverage
 
 Rewrites carry a `VY###` code and diagnostics a `VYD###` code. Where the source

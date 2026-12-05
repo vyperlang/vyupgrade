@@ -34,7 +34,9 @@ from .write_plan import MigrationPlan, PlanConflictError, WriteTransactionError
 _MAX_TIMEOUT_SECONDS = threading.TIMEOUT_MAX - compiler.ADAPTER_TIMEOUT_GRACE_SECONDS
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None, *, compiler_hooks: compiler.CompilerHooks | None = None
+) -> int:
     args = _parser().parse_args(argv)
     try:
         pyproject = load_project_config(
@@ -91,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
         compiler_timeout=compiler_timeout,
         network_timeout=network_timeout,
+        compiler_hooks=compiler_hooks,
         enable_decimals=args.enable_decimals,
         split_interfaces=args.split_interfaces or pyproject.split_interfaces,
         format=args.format or pyproject.format,
