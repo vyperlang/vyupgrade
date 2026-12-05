@@ -21,7 +21,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import cast
 from uuid import uuid4
-from weakref import WeakKeyDictionary
+from weakref import finalize
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -96,7 +96,7 @@ _COMPILER_ENVIRONMENT_ROOT = Path(_COMPILER_ENVIRONMENTS.name)
 _PROVISIONED_ENVIRONMENTS: set[str] = set()
 _PROVISIONING_LOCKS: dict[str, threading.Lock] = {}
 _PROVISIONING_LOCKS_LOCK = threading.Lock()
-_PROVISIONING_NAMESPACES: WeakKeyDictionary[CompilerHooks, str] = WeakKeyDictionary()
+_PROVISIONING_NAMESPACES: dict[int, str] = {}
 
 _MARKER_ENVIRONMENT_SCRIPT = """
 import json
@@ -169,11 +169,13 @@ class CompilerHooks:
     run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None
 
     def _provisioning_namespace(self) -> str:
+        identity = id(self)
         with _PROVISIONING_LOCKS_LOCK:
-            namespace = _PROVISIONING_NAMESPACES.get(self)
+            namespace = _PROVISIONING_NAMESPACES.get(identity)
             if namespace is None:
                 namespace = uuid4().hex
-                _PROVISIONING_NAMESPACES[self] = namespace
+                _PROVISIONING_NAMESPACES[identity] = namespace
+                finalize(self, _PROVISIONING_NAMESPACES.pop, identity, None)
             return namespace
 
 

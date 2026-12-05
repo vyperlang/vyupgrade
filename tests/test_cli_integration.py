@@ -10,7 +10,7 @@ import zipfile
 import sys
 from collections.abc import Iterator
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1471,7 +1471,11 @@ def test_real_cli_compiler_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
                 if relocated.result_path.is_file():
                     relocated.result_path.replace(invocation.result_path)
 
-    hooks = CompilerHooks(provisioning_steps=provision, run_adapter=run)
+    @dataclass(frozen=True)
+    class ValueEqualHooks(CompilerHooks):
+        pass
+
+    hooks = ValueEqualHooks(provisioning_steps=provision, run_adapter=run)
     assert main(
         [
             str(contract), "--include-dependencies", "--closure-archive", str(archive),
@@ -1485,12 +1489,14 @@ def test_real_cli_compiler_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert all(not invocation.result_path.exists() for invocation in invocations)
     assert zipfile.is_zipfile(archive)
 
+    copied_hooks = deepcopy(hooks)
+    assert copied_hooks == hooks
     result = compile_source_file(
         contract,
         Config(
             paths=(contract,),
             source_python="3.11",
-            compiler_hooks=deepcopy(hooks),
+            compiler_hooks=copied_hooks,
         ),
         "0.4.3",
     )
