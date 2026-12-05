@@ -234,9 +234,9 @@ Import `CompilerHooks` from `vyupgrade.compiler`. Both hooks are optional.
   Return an iterable of commands to run. A generator can inspect the environment
   between commands. Commands share the provisioning timeout and run under the
   environment's provisioning lock. Raise `ProjectEnvironmentError` from
-  `vyupgrade.compiler` to reject provisioning. Reuse the same `CompilerHooks`
-  instance to reuse environments. Create a new instance when the provisioning
-  policy changes.
+  `vyupgrade.compiler` to reject provisioning. Environments are cached for the
+  lifetime of the Python process. Reuse the same `CompilerHooks` instance while
+  the provisioning policy stays fixed, and create a new instance when it changes.
 - `run_adapter(invocation)` receives a `CompilerAdapterInvocation` and returns
   a `subprocess.CompletedProcess[str]` with captured output. Use `invocation.run()`
   to launch the adapter, or `invocation.run(argv=wrapped_argv)` to retain its working

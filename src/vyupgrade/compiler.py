@@ -20,7 +20,8 @@ from itertools import pairwise
 from pathlib import Path
 from types import MappingProxyType
 from typing import cast
-from uuid import UUID, uuid4
+from uuid import uuid4
+from weakref import WeakKeyDictionary
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -95,6 +96,7 @@ _COMPILER_ENVIRONMENT_ROOT = Path(_COMPILER_ENVIRONMENTS.name)
 _PROVISIONED_ENVIRONMENTS: set[str] = set()
 _PROVISIONING_LOCKS: dict[str, threading.Lock] = {}
 _PROVISIONING_LOCKS_LOCK = threading.Lock()
+_PROVISIONING_NAMESPACES: WeakKeyDictionary[CompilerHooks, str] = WeakKeyDictionary()
 
 _MARKER_ENVIRONMENT_SCRIPT = """
 import json
@@ -165,7 +167,14 @@ class CompilerHooks:
 
     provisioning_steps: Callable[[Path, list[list[str]]], Iterable[Sequence[str]]] | None = None
     run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None
-    _provisioning_namespace: UUID = dataclass_field(default_factory=uuid4, init=False, repr=False)
+
+    def _provisioning_namespace(self) -> str:
+        with _PROVISIONING_LOCKS_LOCK:
+            namespace = _PROVISIONING_NAMESPACES.get(self)
+            if namespace is None:
+                namespace = uuid4().hex
+                _PROVISIONING_NAMESPACES[self] = namespace
+            return namespace
 
 
 @dataclass
@@ -2277,7 +2286,7 @@ def _provision_environment(
     provisioning_steps = None
     if compiler_hooks is not None and compiler_hooks.provisioning_steps is not None:
         provisioning_steps = compiler_hooks.provisioning_steps
-        key = f"{compiler_hooks._provisioning_namespace.hex}-{key}"
+        key = f"{compiler_hooks._provisioning_namespace()}-{key}"
     environment = _COMPILER_ENVIRONMENT_ROOT / key
     adapter_python = _environment_python(environment)
     lock = _provisioning_lock(key)

@@ -1,8 +1,10 @@
 from __future__ import annotations
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -894,18 +896,24 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
     contract = tmp_path / "contract.vy"
     contract.write_text("#pragma version 0.4.3\n")
 
-    def refuse(environment: Path, steps: list[list[str]]) -> list[list[str]]:
+    def refuse(environment: Path, steps: list[list[str]]) -> Iterator[list[str]]:
+        yield steps[0]
+        assert (environment / "pyvenv.cfg").is_file()
         raise ProjectEnvironmentError("wheel policy refused the environment")
 
     def unexpected(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
         pytest.fail("adapter started after provisioning was refused")
 
-    config = Config(paths=(contract,), compiler_hooks=CompilerHooks(refuse, unexpected))
-    result = compile_source_file(contract, config, "0.4.3")
-
-    assert result.failure_origin == "environment"
-    assert "wheel policy refused" in (result.stderr or "")
-    assert not result.compiler_started
+    config = Config(
+        paths=(contract,),
+        source_python=sys.executable,
+        compiler_hooks=CompilerHooks(provisioning_steps=refuse, run_adapter=unexpected),
+    )
+    for _ in range(2):
+        result = compile_source_file(contract, config, "0.4.3")
+        assert result.failure_origin == "environment"
+        assert "wheel policy refused" in (result.stderr or "")
+        assert not result.compiler_started
 
 
 @pytest.mark.parametrize(

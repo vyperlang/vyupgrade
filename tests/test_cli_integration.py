@@ -9,6 +9,7 @@ import subprocess
 import zipfile
 import sys
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1467,14 +1468,16 @@ def test_real_cli_compiler_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             try:
                 return relocated.run()
             finally:
-                relocated.result_path.replace(invocation.result_path)
+                if relocated.result_path.is_file():
+                    relocated.result_path.replace(invocation.result_path)
 
+    hooks = CompilerHooks(provisioning_steps=provision, run_adapter=run)
     assert main(
         [
             str(contract), "--include-dependencies", "--closure-archive", str(archive),
             "--source-python", "3.11", "--target-python", "3.11",
         ],
-        compiler_hooks=CompilerHooks(provisioning_steps=provision, run_adapter=run),
+        compiler_hooks=hooks,
     ) == 0
 
     assert len(environments) == 1
@@ -1487,7 +1490,7 @@ def test_real_cli_compiler_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         Config(
             paths=(contract,),
             source_python="3.11",
-            compiler_hooks=CompilerHooks(provisioning_steps=provision, run_adapter=run),
+            compiler_hooks=deepcopy(hooks),
         ),
         "0.4.3",
     )
