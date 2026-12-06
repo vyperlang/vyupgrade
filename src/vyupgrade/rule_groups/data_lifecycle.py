@@ -235,7 +235,7 @@ def _reserved_flag_storage(rule_context: RuleContext) -> tuple[str, list[Fix], l
     source = rule_context.source
     mask = rule_context.code_mask
     declaration = re.search(
-        r"^flag\s*:\s*public\s*\(\s*(?P<type>[^)\n]+)\s*\)(?P<comment>[ \t]*(?:#.*)?)$",
+        r"^flag\s*:\s*public\s*\(\s*(?P<type>[^)\n]+)\s*\)(?=[ \t]*(?:#|$))",
         source,
         re.MULTILINE,
     )
@@ -249,7 +249,7 @@ def _reserved_flag_storage(rule_context: RuleContext) -> tuple[str, list[Fix], l
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     value_type = declaration.group("type").strip()
-    replacement = f"_flag: {value_type}{declaration.group('comment')}"
+    replacement = f"_flag: {value_type}"
     edits.append(TextEdit(declaration.start(), declaration.end(), replacement))
     fixes.append(
         Fix(
