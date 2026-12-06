@@ -260,6 +260,93 @@ def f() -> uint256:
     assert not any(fix.rule == "VY092" for fix in result.fixes)
 
 
+def test_unreachable_code_ignores_return_text_in_multiline_assignment(config) -> None:
+    source = '''# @version 0.3.10
+message: String[64]
+updated: public(bool)
+
+@external
+def f(enabled: bool):
+    if enabled:
+        self.message = """hello
+        return #"""
+    else:
+        return
+    self.updated = True
+'''
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY092"})))
+
+    assert result.source == source
+
+
+@pytest.mark.parametrize("expression,return_type", [
+    ('"""a\n    b"""', 'String[16]'),
+    ('("""a)\n    b"""\n        == "c")', 'bool'),
+    ('"""a\n    b""" \\\n        == "c"', 'bool'),
+    ('"""a\n    b""" == (\n        "c"\n    )', 'bool'),
+    ('"foo#" == (\n        "bar"\n    )', 'bool'),
+    ('"foo#" \\\n        == "bar"', 'bool'),
+], ids=["triple-quoted", "masked-delimiter", "closing-backslash", "closing-delimiter", "hash-delimiter", "hash-backslash"])
+def test_unreachable_code_preserves_full_string_return(
+    config, expression: str, return_type: str,
+) -> None:
+    reachable = f"# @version 0.3.10\n@external\ndef f() -> {return_type}:\n    return {expression}\n"
+    source = reachable + "    pass\n"
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY092"})))
+
+    assert result.source == reachable
+
+
+def test_unreachable_code_removes_full_multiline_string_assignment(config) -> None:
+    reachable = "# @version 0.3.10\nmessage: String[16]\n\n@external\ndef f():\n    return\n"
+    source = reachable + '    self.message = """hello\nworld"""\n'
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY092"})))
+
+    assert result.source == reachable
+
+
+@pytest.mark.parametrize("dead_in_branch", [False, True], ids=["after-if", "inside-if"])
+def test_unreachable_code_crosses_column_zero_continuation(config, dead_in_branch: bool) -> None:
+    function = """# @version 0.3.10
+message: String[16]
+updated: bool
+
+@external
+def f(enabled: bool):
+    if enabled:
+        return
+"""
+    else_branch = "    else:\n        return\n"
+    if dead_in_branch:
+        source = function + "\\\n        self.updated = False\n" + else_branch + "    self.updated = True\n"
+    else:
+        source = function + else_branch + '\\\n    self.message = """hello\n    return"""\n'
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY092"})))
+
+    assert result.source == function + else_branch
+
+
+def test_unreachable_code_keeps_ambiguous_indented_continuation(config) -> None:
+    source = """# @version 0.3.10
+updated: bool
+
+@external
+def f(enabled: bool):
+    if enabled:
+        return
+    \\
+        self.updated = True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY092"})))
+
+    assert result.source == source
+
+
 def test_unreachable_code_after_exhaustive_if_chain_is_removed(config) -> None:
     source = """# @version 0.3.10
 @external
