@@ -50,17 +50,18 @@ def _widenings(result: RewriteResult) -> list[tuple[str, str]]:
 
 
 @pytest.mark.parametrize(
-    ("declared", "implemented"),
+    ("declared", "implemented", "widened"),
     [
-        ("String[1]", "String[5]"),
-        ("Bytes[4]", "Bytes[32]"),
-        ("DynArray[uint256, 2]", "DynArray[uint256, 8]"),
-        ("DynArray[String[1], 2]", "DynArray[String[7], 3]"),
-        ("(String[1], uint256)", "(String[5], uint256)"),
+        ("String[1]", "String[5]", "String[5]"),
+        ("String[\n    1\n]", "String[5]", "String[\n    5\n]"),
+        ("Bytes[4]", "Bytes[32]", "Bytes[32]"),
+        ("DynArray[uint256, 2]", "DynArray[uint256, 8]", "DynArray[uint256, 8]"),
+        ("DynArray[String[1], 2]", "DynArray[String[7], 3]", "DynArray[String[7], 3]"),
+        ("(String[1], uint256)", "(String[5], uint256)", "(String[5], uint256)"),
     ],
 )
 def test_vyi_return_bound_widens_to_implementation(
-    tmp_path: Path, config, declared: str, implemented: str
+    tmp_path: Path, config, declared: str, implemented: str, widened: str
 ) -> None:
     result = _migrate(
         tmp_path,
@@ -72,8 +73,8 @@ def test_vyi_return_bound_widens_to_implementation(
         "IFoo.vyi",
     )
 
-    assert f"def version() -> {implemented}: ..." in result.source
-    assert _widenings(result) == [(declared, implemented)]
+    assert f"def version() -> {widened}: ..." in result.source
+    assert _widenings(result) == [(declared, widened)]
 
 
 def test_dependency_bound_resolves_constants_in_each_declaring_file(tmp_path: Path, config) -> None:
