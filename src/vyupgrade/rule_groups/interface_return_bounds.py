@@ -10,6 +10,7 @@ return values. Diagnose by default and require aggressive mode for the rewrite.
 from __future__ import annotations
 
 import re
+import tokenize
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,9 +31,9 @@ from ..source import (
     TextEdit,
     apply_edits,
     code_mask,
-    find_matching,
     line_number,
-    line_starts_in_code,
+    line_offsets,
+    logical_statement_tokens,
     lone_cr_as_lf,
     span_is_code,
 )
@@ -43,9 +44,7 @@ if TYPE_CHECKING:
 
 # Position of the length argument of each bounded type constructor.
 _BOUND_ARGUMENT = {"String": 0, "Bytes": 0, "DynArray": 1}
-_TYPE_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|\S")
-_DEF_RE = re.compile(r"[ \t]*def[ \t]+(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\(")
-_RETURN_RE = re.compile(r"[ \t]*->[ \t]*(?P<type>[^:#\n]*[^:#\s])[ \t]*:")
+_BOUND_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+")
 _IMPORT_RE = re.compile(
     r"^[ \t]*import[ \t]+(?P<module>[A-Za-z_][\w.]*)(?:[ \t]+as[ \t]+(?P<alias>[A-Za-z_]\w*))?",
     re.MULTILINE,
@@ -125,48 +124,50 @@ def _widen_interface_return_bounds(
 
 def _return_declarations(rule_context: RuleContext) -> list[_ReturnDeclaration]:
     source = rule_context.source
+    module_is_interface = _is_interface_module(rule_context.path)
+    if not module_is_interface and "interface" not in source:
+        return []
+
+    offsets = rule_context.line_offsets
     declarations: list[_ReturnDeclaration] = []
-    for interface, function, open_index in _interface_functions(rule_context):
-        close_index = find_matching(source, open_index)
-        annotation = None if close_index is None else _RETURN_RE.match(source, close_index + 1)
-        if annotation is not None:
+    interface: str | None = None
+    for statement in logical_statement_tokens(source):
+        first = statement[0]
+        top_level = first.start[1] == 0
+        if top_level and not module_is_interface:
+            header = INTERFACE_RE.match(first.line.split("#", 1)[0].strip())
+            interface = header.group(1) if header else None
+        in_interface = top_level if module_is_interface else interface is not None
+        if first.string == "def" and in_interface and (annotation := _return_annotation(statement)):
+            start_line, start_column = annotation[0].start
+            end_line, end_column = annotation[-1].end
             declarations.append(
                 _ReturnDeclaration(
-                    interface, function, annotation.start("type"), annotation.end("type")
+                    interface,
+                    statement[1].string,
+                    offsets[start_line - 1] + start_column,
+                    offsets[end_line - 1] + end_column,
                 )
             )
     return declarations
 
 
-def _interface_functions(rule_context: RuleContext) -> Iterator[tuple[str | None, str, int]]:
-    """Yield interface, name, and parameter-list offset of each declared interface function.
-
-    A `.vyi` module declares its functions at top level; a contract declares them
-    in inline `interface` blocks.
-    """
-    source = rule_context.source
-    module_is_interface = _is_interface_module(rule_context.path)
-    interface: str | None = None
-    for offset, line in zip(rule_context.line_offsets, source.split("\n"), strict=True):
-        stripped = line.strip()
-        if (
-            not stripped
-            or stripped.startswith("#")
-            or not line_starts_in_code(source, rule_context.code_mask, offset)
-        ):
+def _return_annotation(statement: list[tokenize.TokenInfo]) -> list[tokenize.TokenInfo]:
+    depth = 0
+    start = len(statement)
+    for index, token in enumerate(statement):
+        if token.type != tokenize.OP:
             continue
-        top_level = not line[0].isspace()
-        if top_level:
-            header = INTERFACE_RE.match(stripped.split("#", 1)[0].strip())
-            interface = header.group(1) if header else None
-        def_match = _DEF_RE.match(line)
-        if def_match is None:
-            continue
-        open_index = offset + def_match.end() - 1
-        if module_is_interface and top_level:
-            yield None, def_match.group("name"), open_index
-        elif not module_is_interface and interface is not None and not top_level:
-            yield interface, def_match.group("name"), open_index
+        if token.string in {"(", "[", "{"}:
+            depth += 1
+        elif token.string in {")", "]", "}"}:
+            depth -= 1
+        elif depth == 0:
+            if token.string == "->":
+                start = index + 1
+            elif token.string == ":":
+                return statement[start:index]
+    return []
 
 
 def _implementation_returns_by_interface(
@@ -275,25 +276,28 @@ def _bounded_shape(
     type_text: str, constants: dict[str, int]
 ) -> tuple[tuple[str | None, ...], list[_Bound]]:
     """Split a type into its tokens with known length bounds blanked, and those bounds."""
-    tokens = list(_TYPE_TOKEN_RE.finditer(type_text))
+    offsets = line_offsets(type_text)
+    tokens = [token for statement in logical_statement_tokens(type_text) for token in statement]
     shape: list[str | None] = []
     bounds: list[_Bound] = []
     # (constructor, argument index) of each open bracket or parenthesis.
     open_groups: list[tuple[str, int]] = []
     for index, token in enumerate(tokens):
-        text = token.group()
+        text = token.string
         if text in {"[", "("}:
-            constructor = tokens[index - 1].group() if text == "[" and index > 0 else ""
+            constructor = tokens[index - 1].string if text == "[" and index > 0 else ""
             open_groups.append((constructor, 0))
         elif text in {"]", ")"} and open_groups:
             open_groups.pop()
         elif text == "," and open_groups:
             constructor, argument = open_groups[-1]
             open_groups[-1] = (constructor, argument + 1)
-        elif _is_length_bound_position(tokens, index, open_groups):
+        elif _BOUND_TOKEN_RE.fullmatch(text) and _is_length_bound_position(tokens, index, open_groups):
             length = eval_integer_constant_expr(text, constants)
             if length is not None and length >= 0:
-                bounds.append(_Bound(token.start(), token.end(), length))
+                line, column = token.start
+                start = offsets[line - 1] + column
+                bounds.append(_Bound(start, start + len(text), length))
                 shape.append(None)
                 continue
         shape.append(text)
@@ -301,13 +305,13 @@ def _bounded_shape(
 
 
 def _is_length_bound_position(
-    tokens: list[re.Match[str]], index: int, open_groups: list[tuple[str, int]]
+    tokens: list[tokenize.TokenInfo], index: int, open_groups: list[tuple[str, int]]
 ) -> bool:
     if not open_groups:
         return False
     constructor, argument = open_groups[-1]
-    whole_argument = tokens[index - 1].group() in {"[", ","} and (
-        index + 1 < len(tokens) and tokens[index + 1].group() in {"]", ","}
+    whole_argument = tokens[index - 1].string in {"[", ","} and (
+        index + 1 < len(tokens) and tokens[index + 1].string in {"]", ","}
     )
     return whole_argument and _BOUND_ARGUMENT.get(constructor) == argument
 
