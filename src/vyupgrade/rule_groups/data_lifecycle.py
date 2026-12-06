@@ -275,6 +275,8 @@ def _reserved_flag_storage(rule_context: RuleContext) -> tuple[str, list[Fix], l
         )
     insert_at = _first_top_level_function_offset(source)
     getter = f"@external\n@view\ndef flag() -> {value_type}:\n    return self._flag\n\n"
+    if insert_at == len(source) and not source.endswith(("\n", "\r")):
+        getter = "\n" + getter
     edits.append(TextEdit(insert_at, insert_at, getter))
     fixes.append(Fix("VY093", line_number(source, insert_at), "added flag getter", "", getter.rstrip()))
     return apply_edits(source, edits), fixes, []

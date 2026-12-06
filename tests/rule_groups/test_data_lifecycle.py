@@ -176,6 +176,14 @@ def read_flag() -> bool:
     assert any(fix.rule == "VY093" for fix in result.fixes)
 
 
+def test_reserved_flag_getter_starts_on_a_new_line_at_eof(config) -> None:
+    source = "# @version 0.2.12\nflag: public(bool)  # Feature switch"
+
+    result = apply_rules(source, config(target_version="0.4.3"))
+
+    assert "_flag: bool  # Feature switch\n@external\n@view\ndef flag() -> bool:" in result.source
+
+
 def test_reserved_flag_getter_ignores_documented_function_examples(config) -> None:
     source = '''# @version 0.2.12
 """
