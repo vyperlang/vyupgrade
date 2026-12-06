@@ -6,7 +6,7 @@ import ast
 import re
 
 from .ast_facts import integer_constants as ast_integer_constants
-from .source import code_mask, span_is_code
+from .source import DECLARATION_NAME_PATTERN, code_mask, span_is_code
 
 
 def integer_constant_values(
@@ -14,7 +14,7 @@ def integer_constant_values(
 ) -> dict[str, int]:
     values: dict[str, int] = ast_integer_constants(source_ast) if source_ast is not None else {}
     constant_re = re.compile(
-        r"^[ \t]*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:public\s*\(\s*)?constant\s*\([^#\n=]+\)\s*\)?\s*=\s*(?P<expr>[^\n#]+)",
+        rf"^[ \t]*{DECLARATION_NAME_PATTERN}\s*:\s*(?:public\s*\(\s*)?constant\s*\([^#\n=]+\)\s*\)?\s*=\s*(?P<expr>[^\n#]+)",
         re.MULTILINE,
     )
     mask = code_mask(source)

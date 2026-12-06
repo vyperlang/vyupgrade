@@ -30,3 +30,7 @@ def test_compiler_constant_evidence_takes_precedence():
         "value": {"ast_type": "Int", "value": 7},
     }]}
     assert integer_constant_values("VALUE: constant(int128) = 3\n", ast) == {"VALUE": 7}
+
+
+def test_fallback_reads_parenthesized_constant_name() -> None:
+    assert integer_constant_values("(flag): constant(uint256) = 3\n") == {"flag": 3}

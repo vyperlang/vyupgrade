@@ -473,6 +473,21 @@ def f(price: uint256, packed: uint256) -> uint256:
     assert "return (price + (packed & (2 ** 128 - 1))) // 2" in result.source
 
 
+def test_integer_division_after_flag_storage_and_shift_rewrites(config) -> None:
+    source = """# @version 0.3.10
+flag: public(uint256)
+
+@external
+@view
+def half_shifted_flag() -> uint256:
+    return shift(self.flag, 1) / 2
+"""
+
+    result = apply_rules(source, config(target_version="0.5.0b1"))
+
+    assert "return (self.flag << 1) // 2" in result.source
+
+
 def test_isqrt_integer_division_operand(config) -> None:
     source = """# @version 0.3.10
 virtual_price: uint256

@@ -250,8 +250,8 @@ modern Python interpreter.
 - Loop variables require type annotations: `VY070`.
 - `enum` replaced by `flag`: `VY030` diagnoses by default and rewrites only
   with `--aggressive`.
-- `flag` became a reserved declaration keyword: `VY093` renames a legacy
-  public storage variable named `flag` and adds a getter preserving `flag()`.
+- `flag` became a declaration keyword at column zero: `VY093` parenthesizes
+  a legacy variable declaration target, preserving its name and any public getter.
 - Builtin constants removed: `VY012` rewrites `MAX_UINT256`, integer min/max
   constants, `ZERO_ADDRESS`, and `EMPTY_BYTES32`.
 - Immutable variables now collide with explicit same-name accessors: `VY013`

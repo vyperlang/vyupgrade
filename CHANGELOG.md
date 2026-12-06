@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Apply the public `flag` storage migration (`VY093`) when crossing Vyper 0.4.0,
-  including upgrades from Vyper 0.3.4 through 0.3.10.
+- Parenthesize legacy `flag` declarations when crossing Vyper 0.4.0 (`VY093`),
+  preserving storage names and compiler-generated getters.
 
 ## 0.11.0 - 2026-11-18
 

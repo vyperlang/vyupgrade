@@ -9,6 +9,7 @@ from functools import lru_cache
 
 
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+DECLARATION_NAME_PATTERN = rf"(?P<grouped>\([ \t]*)?(?P<name>{IDENT_RE.pattern})(?(grouped)[ \t]*\))"
 _LONE_CR = re.compile(r"\r(?!\n)")
 
 
