@@ -26,6 +26,7 @@ from vyupgrade.compiler import (
     _overlay_search_paths,
     _run_compile,
     _provision_environment,
+    _run_compiler_adapter,
     _run_compiler_process,
     _supports_warning_policy,
     _uv_bin,
@@ -694,6 +695,25 @@ def _compile(contract: Path) -> _CompilerProcess:
         compiler_timeout=11.0,
         network_timeout=7.0,
     )
+
+
+def test_compiler_adapter_runs_without_a_hook() -> None:
+    result = _run_compiler_adapter(
+        [sys.executable, "-c", "print('adapter ran')"],
+        DependencyContext(mode="isolated"),
+        managed_compiler=False,
+        source_compiler=False,
+        compiler_authority="default",
+        compiler_declarations=(),
+        coherence_spec=None,
+        compiler_timeout=5.0,
+        cwd=None,
+        adapter_python=None,
+    )
+
+    assert result.returncode == 0
+    assert result.compiler_started
+    assert result.stdout.strip() == "adapter ran"
 
 
 def test_uv_environment_is_reused_by_the_adapter(tmp_path, monkeypatch) -> None:

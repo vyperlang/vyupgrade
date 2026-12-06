@@ -2470,7 +2470,7 @@ def _run_compiler_adapter(
     compiler_timeout: float,
     cwd: Path | None,
     adapter_python: Path | None,
-    run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None,
+    run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None,
 ) -> _CompilerProcess:
     result_file = tempfile.NamedTemporaryFile(
         prefix="vyupgrade-compiler-result-",
