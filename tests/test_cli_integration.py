@@ -8,7 +8,11 @@ import shutil
 import subprocess
 import zipfile
 import sys
+from collections.abc import Iterator
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from uv import find_uv_bin
@@ -17,6 +21,8 @@ from vyupgrade import __version__
 from vyupgrade.cli import main
 from vyupgrade.compiler import (
     CompileResult,
+    CompilerAdapterInvocation,
+    CompilerHooks,
     compare_artifact_details,
     compare_artifacts,
     compile_source_file,
@@ -1430,6 +1436,72 @@ def test_real_compiler_closure_archive_round_trips(tmp_path: Path) -> None:
         }
     ]
     assert {path: path.read_bytes() for path in before} == before
+
+
+def test_real_cli_compiler_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\nvalue: public(uint256)\n", encoding="utf-8")
+    archive = tmp_path / "out.vyz"
+    environments: list[Path] = []
+    invocations: list[CompilerAdapterInvocation] = []
+
+    def provision(environment: Path, steps: list[list[str]]) -> Iterator[list[str]]:
+        environments.append(environment)
+        for step in steps:
+            if step[1:3] == ["pip", "install"]:
+                assert (environment / "pyvenv.cfg").is_file()
+                yield [*step, "--no-build"]
+            else:
+                yield step
+        yield [
+            sys.executable, "-I", "-c",
+            "from pathlib import Path; import sys; Path(sys.argv[1]).touch()",
+            str(environment / "checked"),
+        ]
+
+    def run(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        invocations.append(invocation)
+        assert (Path(invocation.interpreter).parent.parent / "checked").is_file()
+        with TemporaryDirectory(dir=tmp_path) as scratch:
+            relocated = replace(invocation, result_path=Path(scratch) / "result.json")
+            try:
+                return relocated.run()
+            finally:
+                if relocated.result_path.is_file():
+                    relocated.result_path.replace(invocation.result_path)
+
+    @dataclass(frozen=True)
+    class ValueEqualHooks(CompilerHooks):
+        pass
+
+    hooks = ValueEqualHooks(provisioning_steps=provision, run_adapter=run)
+    assert main(
+        [
+            str(contract), "--include-dependencies", "--closure-archive", str(archive),
+            "--source-python", "3.11", "--target-python", "3.11",
+        ],
+        compiler_hooks=hooks,
+    ) == 0
+
+    assert len(environments) == 1
+    assert any(invocation.cwd is not None for invocation in invocations)
+    assert all(not invocation.result_path.exists() for invocation in invocations)
+    assert zipfile.is_zipfile(archive)
+
+    copied_hooks = deepcopy(hooks)
+    assert copied_hooks == hooks
+    result = compile_source_file(
+        contract,
+        Config(
+            paths=(contract,),
+            source_python="3.11",
+            compiler_hooks=copied_hooks,
+        ),
+        "0.4.3",
+    )
+    assert result.status == "passed", result.stderr
+    assert len(set(environments)) == 2
 
 
 def test_real_compiler_archive_floor_0_4_0(tmp_path: Path, capsys) -> None:

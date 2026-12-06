@@ -1,8 +1,10 @@
 from __future__ import annotations
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -11,6 +13,8 @@ import pytest
 from vyupgrade.compiler import (
     ARCHIVE_TARGET_FLOOR,
     CompileResult,
+    CompilerAdapterInvocation,
+    CompilerHooks,
     OverlayLayoutConflictError,
     TargetOverlay,
     ProjectEnvironmentError,
@@ -22,6 +26,7 @@ from vyupgrade.compiler import (
     _overlay_search_paths,
     _run_compile,
     _provision_environment,
+    _run_compiler_adapter,
     _run_compiler_process,
     _supports_warning_policy,
     _uv_bin,
@@ -692,6 +697,25 @@ def _compile(contract: Path) -> _CompilerProcess:
     )
 
 
+def test_compiler_adapter_runs_without_a_hook() -> None:
+    result = _run_compiler_adapter(
+        [sys.executable, "-c", "print('adapter ran')"],
+        DependencyContext(mode="isolated"),
+        managed_compiler=False,
+        source_compiler=False,
+        compiler_authority="default",
+        compiler_declarations=(),
+        coherence_spec=None,
+        compiler_timeout=5.0,
+        cwd=None,
+        adapter_python=None,
+    )
+
+    assert result.returncode == 0
+    assert result.compiler_started
+    assert result.stdout.strip() == "adapter ran"
+
+
 def test_uv_environment_is_reused_by_the_adapter(tmp_path, monkeypatch) -> None:
     contract = _isolated_contract(tmp_path, monkeypatch)
     command = [
@@ -886,6 +910,53 @@ def test_failed_provisioning_does_not_start_the_adapter(tmp_path, monkeypatch) -
     assert process.error == (
         "compiler environment provisioning failed to start: network is unreachable"
     )
+
+
+def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\n")
+
+    def refuse(environment: Path, steps: list[list[str]]) -> Iterator[list[str]]:
+        yield steps[0]
+        assert (environment / "pyvenv.cfg").is_file()
+        raise ProjectEnvironmentError("wheel policy refused the environment")
+
+    def unexpected(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        pytest.fail("adapter started after provisioning was refused")
+
+    config = Config(
+        paths=(contract,),
+        source_python=sys.executable,
+        compiler_hooks=CompilerHooks(provisioning_steps=refuse, run_adapter=unexpected),
+    )
+    for _ in range(2):
+        result = compile_source_file(contract, config, "0.4.3")
+        assert result.failure_origin == "environment"
+        assert "wheel policy refused" in (result.stderr or "")
+        assert not result.compiler_started
+
+
+@pytest.mark.parametrize(
+    ("error", "origin"),
+    [(FileNotFoundError("missing launcher"), "launch"), (subprocess.TimeoutExpired("launcher", 1), "timeout")],
+)
+def test_adapter_hook_preserves_process_failures(
+    tmp_path: Path, error: OSError | subprocess.TimeoutExpired, origin: FailureOrigin
+) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\n")
+
+    def run(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        assert invocation.timeout > 1
+        raise error
+
+    config = Config(
+        paths=(contract,), source_vyper="vyper", compiler_timeout=1, compiler_hooks=CompilerHooks(run_adapter=run)
+    )
+    result = compile_source_file(contract, config, "0.4.3")
+
+    assert result.failure_origin == origin
+    assert not result.compiler_started
 
 
 def test_explicit_compiler_is_not_provisioned(tmp_path, monkeypatch) -> None:

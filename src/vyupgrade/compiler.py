@@ -21,6 +21,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import cast
 from uuid import uuid4
+from weakref import finalize
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -95,6 +96,7 @@ _COMPILER_ENVIRONMENT_ROOT = Path(_COMPILER_ENVIRONMENTS.name)
 _PROVISIONED_ENVIRONMENTS: set[str] = set()
 _PROVISIONING_LOCKS: dict[str, threading.Lock] = {}
 _PROVISIONING_LOCKS_LOCK = threading.Lock()
+_PROVISIONING_NAMESPACES: dict[int, str] = {}
 
 _MARKER_ENVIRONMENT_SCRIPT = """
 import json
@@ -129,6 +131,52 @@ class OverlayLayoutConflictError(ValueError):
 
 class ProjectEnvironmentError(ValueError):
     """The selected project interpreter could not satisfy the compile request."""
+
+
+@dataclass(frozen=True)
+class CompilerAdapterInvocation:
+    """One compiler adapter launch and the path where it writes its result."""
+
+    interpreter: str
+    runner: Path
+    result_path: Path
+    arguments: tuple[str, ...]
+    cwd: Path | None
+    env: dict[str, str] | None
+    timeout: float
+
+    @property
+    def argv(self) -> list[str]:
+        return [self.interpreter, str(self.runner), str(self.result_path), *self.arguments]
+
+    def run(self, *, argv: Sequence[str] | None = None) -> subprocess.CompletedProcess[str]:
+        """Run the adapter or a caller-supplied wrapper with the same process options."""
+        return subprocess.run(
+            self.argv if argv is None else list(argv),
+            cwd=self.cwd,
+            capture_output=True,
+            text=True,
+            env=self.env,
+            timeout=self.timeout,
+        )
+
+
+@dataclass(frozen=True, eq=False)
+class CompilerHooks:
+    """Optional execution hooks for Python callers."""
+
+    provisioning_steps: Callable[[Path, list[list[str]]], Iterable[Sequence[str]]] | None = None
+    run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None
+
+    def _provisioning_namespace(self) -> str:
+        identity = id(self)
+        with _PROVISIONING_LOCKS_LOCK:
+            namespace = _PROVISIONING_NAMESPACES.get(identity)
+            if namespace is None:
+                namespace = uuid4().hex
+                _PROVISIONING_NAMESPACES[identity] = namespace
+                finalize(self, _PROVISIONING_NAMESPACES.pop, identity, None)
+            return namespace
 
 
 @dataclass
@@ -633,6 +681,7 @@ def compile_target_archive(
             python_pin=config.target_python,
             compiler_timeout=config.compiler_timeout,
             network_timeout=config.network_timeout,
+            compiler_hooks=config.compiler_hooks,
             cwd=overlay.root,
         )
         if process.compiler_started:
@@ -1890,6 +1939,7 @@ def _run_compile_with_formats(
         python_pin=config.source_python if project_compiler else config.target_python,
         compiler_timeout=config.compiler_timeout,
         network_timeout=config.network_timeout,
+        compiler_hooks=config.compiler_hooks,
         source_text=source_text,
         requested_evidence=requested_evidence,
     )
@@ -2123,6 +2173,7 @@ def _run_compiler_process(
     project_compiler: bool,
     compiler_timeout: float,
     network_timeout: float,
+    compiler_hooks: CompilerHooks | None = None,
     python_pin: str | None = None,
     cwd: Path | None = None,
     source_text: str | None = None,
@@ -2188,6 +2239,7 @@ def _run_compiler_process(
                 context=context,
                 network_timeout=network_timeout,
                 cwd=cwd,
+                compiler_hooks=compiler_hooks,
             )
         except ProjectEnvironmentError as exc:
             return _CompilerProcess(
@@ -2217,6 +2269,7 @@ def _run_compiler_process(
             adapter_python=adapter_python,
             compiler_timeout=compiler_timeout,
             cwd=cwd,
+            run_adapter=compiler_hooks.run_adapter if compiler_hooks is not None else None,
         )
 
 
@@ -2226,11 +2279,16 @@ def _provision_environment(
     context: DependencyContext,
     network_timeout: float,
     cwd: Path | None,
+    compiler_hooks: CompilerHooks | None = None,
 ) -> Path | None:
     """Prepare the environment emitted by the compiler command builders."""
     if not _is_uv_run_command(command):
         return None
     key = _compiler_environment_key(command, context)
+    provisioning_steps = None
+    if compiler_hooks is not None and compiler_hooks.provisioning_steps is not None:
+        provisioning_steps = compiler_hooks.provisioning_steps
+        key = f"{compiler_hooks._provisioning_namespace()}-{key}"
     environment = _COMPILER_ENVIRONMENT_ROOT / key
     adapter_python = _environment_python(environment)
     lock = _provisioning_lock(key)
@@ -2244,7 +2302,9 @@ def _provision_environment(
             return adapter_python
         environment.parent.mkdir(parents=True, exist_ok=True)
         variables = _environment_variables(environment)
-        for provision_command in _environment_provisioning_commands(command, environment):
+        default_steps = _environment_provisioning_commands(command, environment)
+        steps = default_steps if provisioning_steps is None else provisioning_steps(environment, default_steps)
+        for provision_command in steps:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ProjectEnvironmentError(
@@ -2272,6 +2332,10 @@ def _provision_environment(
                 raise ProjectEnvironmentError(
                     f"could not provision compiler environment: {detail}"
                 )
+        if provisioning_steps is not None and time.monotonic() >= deadline:
+            raise ProjectEnvironmentError(
+                f"compiler environment provisioning timed out after {network_timeout:g} seconds"
+            )
         _PROVISIONED_ENVIRONMENTS.add(key)
         return adapter_python
     finally:
@@ -2406,6 +2470,7 @@ def _run_compiler_adapter(
     compiler_timeout: float,
     cwd: Path | None,
     adapter_python: Path | None,
+    run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None,
 ) -> _CompilerProcess:
     result_file = tempfile.NamedTemporaryFile(
         prefix="vyupgrade-compiler-result-",
@@ -2415,35 +2480,31 @@ def _run_compiler_adapter(
     result_path = Path(result_file.name)
     result_file.close()
     result_path.unlink()
-    runner = [
-        str(adapter_python or sys.executable),
-        str(Path(__file__).with_name("compiler_runner.py")),
-        str(result_path),
-        f"{compiler_timeout:g}",
-        "managed" if managed_compiler else "explicit",
-        coherence_spec or "",
-        *((SOURCE_VALIDATION_ARGUMENT,) if source_compiler else ()),
-        *(
-            ("--source-evidence", ",".join(requested_evidence))
-            if managed_compiler and requested_evidence
-            else ()
+    invocation = CompilerAdapterInvocation(
+        interpreter=str(adapter_python or sys.executable),
+        runner=Path(__file__).with_name("compiler_runner.py"),
+        result_path=result_path,
+        arguments=(
+            f"{compiler_timeout:g}",
+            "managed" if managed_compiler else "explicit",
+            coherence_spec or "",
+            *((SOURCE_VALIDATION_ARGUMENT,) if source_compiler else ()),
+            *(
+                ("--source-evidence", ",".join(requested_evidence))
+                if managed_compiler and requested_evidence
+                else ()
+            ),
+            *_compiler_runner_command(command),
         ),
-        *_compiler_runner_command(command),
-    ]
+        cwd=cwd,
+        env=_environment_variables(adapter_python.parent.parent)
+        if adapter_python is not None
+        else None,
+        timeout=compiler_timeout + ADAPTER_TIMEOUT_GRACE_SECONDS,
+    )
     try:
         try:
-            process = subprocess.run(
-                runner,
-                cwd=cwd,
-                capture_output=True,
-                text=True,
-                env=(
-                    _environment_variables(adapter_python.parent.parent)
-                    if adapter_python is not None
-                    else None
-                ),
-                timeout=compiler_timeout + ADAPTER_TIMEOUT_GRACE_SECONDS,
-            )
+            process = invocation.run() if run_adapter is None else run_adapter(invocation)
         except subprocess.TimeoutExpired:
             payload = _compiler_runner_result(result_path)
             return _CompilerProcess(
@@ -2470,7 +2531,7 @@ def _run_compiler_adapter(
 
         payload = _compiler_runner_result(result_path)
         if payload is None or payload.get("state") != "complete":
-            wrapper_error = process.stderr.strip() or process.stdout.strip()
+            wrapper_error = (process.stderr or "").strip() or (process.stdout or "").strip()
             signaled = process.returncode < 0
             return _CompilerProcess(
                 command=command,
