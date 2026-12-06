@@ -268,6 +268,25 @@ pools: HashMap[address, uint256]
     }
 
 
+def test_real_public_flag_mapping_keeps_abi_and_storage_layout(tmp_path: Path) -> None:
+    contract = tmp_path / "flag_mapping.vy"
+    source = """# @version 0.3.10
+
+flag: public(HashMap[address, bool])  # Feature switch
+_flag: bool
+
+@external
+def set_flag(enabled: bool):
+    self.flag[msg.sender] = enabled
+"""
+    contract.write_text(source, encoding="utf-8")
+
+    assert main([str(contract), "--target-version", "0.5.0b1", "--write"]) == 0
+    assert contract.read_text(encoding="utf-8") == source.replace(
+        "# @version 0.3.10", "#pragma version 0.5.0b1"
+    ).replace("flag: public", "(flag): public")
+
+
 def test_real_mapped_struct_bound_change_blocks_write(tmp_path: Path) -> None:
     contract = tmp_path / "mapped_struct.vy"
     source = """# @version 0.3.10

@@ -8,6 +8,7 @@ from functools import cached_property
 
 from .constant_evaluation import integer_constant_values
 from .source import (
+    DECLARATION_NAME_PATTERN,
     code_mask,
     find_matching,
     logical_statement_tokens,
@@ -714,13 +715,13 @@ def _parse_params(params: str) -> dict[str, str]:
 def _parse_var_decl(line: str, known_types: set[str] | None = None) -> tuple[str, str] | None:
     if line.startswith(("event ", "struct ", "interface ", "flag ", "enum ", "implements:")):
         return None
-    match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^=#]+)", line)
+    match = re.match(rf"{DECLARATION_NAME_PATTERN}\s*:\s*(?P<type>[^=#]+)", line)
     if not match:
         return None
-    type_name = _strip_default(match.group(2).strip().rstrip(","))
+    type_name = _strip_default(match["type"].strip().rstrip(","))
     if not _looks_like_type(type_name, known_types or set()):
         return None
-    return match.group(1), type_name
+    return match["name"], type_name
 
 
 def _strip_default(type_part: str) -> str:

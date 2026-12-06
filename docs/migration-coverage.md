@@ -250,6 +250,8 @@ modern Python interpreter.
 - Loop variables require type annotations: `VY070`.
 - `enum` replaced by `flag`: `VY030` diagnoses by default and rewrites only
   with `--aggressive`.
+- `flag` became a declaration keyword at column zero: `VY093` parenthesizes
+  a legacy variable declaration target, preserving its name and any public getter.
 - Builtin constants removed: `VY012` rewrites `MAX_UINT256`, integer min/max
   constants, `ZERO_ADDRESS`, and `EMPTY_BYTES32`.
 - Immutable variables now collide with explicit same-name accessors: `VY013`
@@ -354,8 +356,6 @@ modern Python interpreter.
 
 - `enum` custom type added: no-op for migrations into `0.3.4`; `VY030` handles
   the later `0.4.0` `enum` to `flag` migration.
-- `flag` became a reserved declaration keyword: `VY093` renames a legacy
-  public storage variable named `flag` and adds a getter preserving `flag()`.
 - `_abi_decode()` added: no-op for `0.3.4`; `VY011` handles the later `0.4.0`
   rename to `abi_decode`.
 - `create_from_blueprint()` and `create_copy_of()` added: no-op for `0.3.4`;

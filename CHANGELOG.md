@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Parenthesize legacy `flag` declarations when crossing Vyper 0.4.0 (`VY093`),
+  preserving storage names and compiler-generated getters.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

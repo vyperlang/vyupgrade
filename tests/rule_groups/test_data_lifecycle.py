@@ -151,8 +151,9 @@ def f(idx: uint256, gauge: address):
     assert any(fix.rule == "VY091" for fix in result.fixes)
 
 
-def test_reserved_flag_public_storage_gets_backing_variable_and_getter(config) -> None:
-    source = """# @version 0.2.12
+@pytest.mark.parametrize("source_version", ["0.2.12", "0.3.10"])
+def test_reserved_flag_storage_is_parenthesized(config, source_version: str) -> None:
+    source = f"""# @version {source_version}
 flag: public(bool)
 amount: public(uint256)
 
@@ -167,37 +168,39 @@ def read_flag() -> bool:
 
     result = apply_rules(source, config(target_version="0.4.3"))
 
-    assert "_flag: bool" in result.source
-    assert "flag: public(bool)" not in result.source
-    assert "def flag() -> bool:" in result.source
-    assert "return self._flag" in result.source
-    assert "self.flag" not in result.source
+    assert "(flag): public(bool)" in result.source
+    assert "self.flag = True" in result.source
+    assert "return self.flag" in result.source
     assert any(fix.rule == "VY093" for fix in result.fixes)
 
 
-def test_reserved_flag_getter_ignores_documented_function_examples(config) -> None:
-    source = '''# @version 0.2.12
+@pytest.mark.parametrize(
+    ("source_version", "target_version"), [("0.3.3", "0.3.10"), ("0.4.0", "0.4.3")]
+)
+def test_reserved_flag_storage_is_untouched_outside_version_crossing(
+    config, source_version: str, target_version: str
+) -> None:
+    source = f"""# @version {source_version}
+flag: public(bool)
 """
-@external
-def flag():
-    pass
+
+    result = apply_rules(source, config(target_version=target_version, select=frozenset({"VY093"})))
+
+    assert result.source == source
+    assert not result.fixes
+
+
+def test_reserved_flag_storage_preserves_docstrings_and_trailing_comments(config) -> None:
+    source = '''# @version 0.3.10
 """
 flag: public(bool)
-
-@external
-def set_flag():
-    self.flag = True
-'''
-    selected = config(source_version="0.2.12", select=frozenset({"VY093"}))
+"""
+flag: bool  # Feature switch'''
+    selected = config(select=frozenset({"VY093"}))
 
     first = apply_rules(source, selected)
     second = apply_rules(first.source, selected)
-    _before_doc, documented, migrated = first.source.split('"""', 2)
-
-    assert "@external\ndef flag():\n    pass" in documented
-    assert "def flag() -> bool:" not in documented
-    assert "_flag: bool" in migrated
-    assert "def flag() -> bool:" in migrated
+    assert first.source == source.replace("flag: bool", "(flag): bool")
     assert second.source == first.source
 
 
