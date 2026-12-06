@@ -151,9 +151,10 @@ def f(idx: uint256, gauge: address):
     assert any(fix.rule == "VY091" for fix in result.fixes)
 
 
-def test_reserved_flag_public_storage_gets_backing_variable_and_getter(config) -> None:
-    source = """# @version 0.2.12
-flag: public(bool)
+@pytest.mark.parametrize("comment", ["", "  # Feature switch"])
+def test_reserved_flag_public_storage_gets_backing_variable_and_getter(config, comment: str) -> None:
+    source = f"""# @version 0.2.12
+flag: public(bool){comment}
 amount: public(uint256)
 
 @external
@@ -167,7 +168,7 @@ def read_flag() -> bool:
 
     result = apply_rules(source, config(target_version="0.4.3"))
 
-    assert "_flag: bool" in result.source
+    assert f"_flag: bool{comment}\n" in result.source
     assert "flag: public(bool)" not in result.source
     assert "def flag() -> bool:" in result.source
     assert "return self._flag" in result.source
