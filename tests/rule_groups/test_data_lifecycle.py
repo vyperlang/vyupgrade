@@ -308,6 +308,45 @@ def test_unreachable_code_removes_full_multiline_string_assignment(config) -> No
     assert result.source == reachable
 
 
+@pytest.mark.parametrize("dead_in_branch", [False, True], ids=["after-if", "inside-if"])
+def test_unreachable_code_crosses_column_zero_continuation(config, dead_in_branch: bool) -> None:
+    function = """# @version 0.3.10
+message: String[16]
+updated: bool
+
+@external
+def f(enabled: bool):
+    if enabled:
+        return
+"""
+    else_branch = "    else:\n        return\n"
+    if dead_in_branch:
+        source = function + "\\\n        self.updated = False\n" + else_branch + "    self.updated = True\n"
+    else:
+        source = function + else_branch + '\\\n    self.message = """hello\n    return"""\n'
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY092"})))
+
+    assert result.source == function + else_branch
+
+
+def test_unreachable_code_keeps_ambiguous_indented_continuation(config) -> None:
+    source = """# @version 0.3.10
+updated: bool
+
+@external
+def f(enabled: bool):
+    if enabled:
+        return
+    \\
+        self.updated = True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY092"})))
+
+    assert result.source == source
+
+
 def test_unreachable_code_after_exhaustive_if_chain_is_removed(config) -> None:
     source = """# @version 0.3.10
 @external

@@ -421,7 +421,16 @@ class _ReachabilityLine:
     @property
     def significant(self) -> bool:
         stripped = self.raw.strip()
-        return not self.starts_in_string and bool(stripped) and not stripped.startswith("#")
+        return (
+            not self.starts_in_string
+            and bool(stripped)
+            and not stripped.startswith("#")
+            and not self.unindented_continuation
+        )
+
+    @property
+    def unindented_continuation(self) -> bool:
+        return not self.starts_in_string and self.raw.rstrip() == "\\"
 
     @property
     def indent(self) -> int:
@@ -530,7 +539,14 @@ def _mark_unreachable_after(
 ) -> None:
     first = next((index for index in range(start, end) if lines[index].significant), end)
     if first < end and lines[first].indent >= indent:
-        remove.update(range(start, _next_statement_index(lines, first, end, indent - 1)))
+        stop = _next_statement_index(lines, first, end, indent - 1)
+        remove.update(range(_statement_prefix(lines, start), _statement_prefix(lines, stop)))
+
+
+def _statement_prefix(lines: list[_ReachabilityLine], index: int) -> int:
+    while index > 0 and lines[index - 1].unindented_continuation:
+        index -= 1
+    return index
 
 
 def _contiguous_line_ranges(lines: set[int]) -> list[tuple[int, int]]:
@@ -556,7 +572,7 @@ def _is_terminator(statement: str) -> bool:
 
 
 def _continued_statement_end(lines: list[_ReachabilityLine], start: int, end: int) -> int:
-    # A bare backslash before a statement does not determine the statement's indent.
+    # Indented bare backslashes can change suite membership in legacy compilers.
     if lines[start].raw.strip() == "\\":
         return start + 1
     pairs = {"(": ")", "[": "]", "{": "}"}
