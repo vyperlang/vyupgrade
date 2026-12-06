@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Apply the public `flag` storage migration (`VY093`) when crossing Vyper 0.4.0,
+  including upgrades from Vyper 0.3.4 through 0.3.10.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

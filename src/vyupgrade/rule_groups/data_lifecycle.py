@@ -985,7 +985,7 @@ POST_NUMERIC_RULES = (
         changes=(crossing("VY091", (0, 4, 0)), crossing("VYD020", (0, 4, 0))),
     ),
     Rule("unreachable_code", runner=_unreachable_code, changes=(crossing("VY092", (0, 4, 0)),)),
-    Rule("reserved_flag_storage", runner=_reserved_flag_storage, changes=(crossing("VY093", (0, 3, 4)),)),
+    Rule("reserved_flag_storage", runner=_reserved_flag_storage, changes=(crossing("VY093", (0, 4, 0)),)),
     Rule("unbounded_dynarray_limits", runner=_unbounded_dynarray_limits, changes=(crossing("VY094", (0, 4, 0)),)),
     Rule(
         "nonreentrant",

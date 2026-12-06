@@ -151,8 +151,11 @@ def f(idx: uint256, gauge: address):
     assert any(fix.rule == "VY091" for fix in result.fixes)
 
 
-def test_reserved_flag_public_storage_gets_backing_variable_and_getter(config) -> None:
-    source = """# @version 0.2.12
+@pytest.mark.parametrize("source_version", ["0.2.12", "0.3.10"])
+def test_reserved_flag_public_storage_gets_backing_variable_and_getter(
+    config, source_version: str
+) -> None:
+    source = f"""# @version {source_version}
 flag: public(bool)
 amount: public(uint256)
 
@@ -173,6 +176,22 @@ def read_flag() -> bool:
     assert "return self._flag" in result.source
     assert "self.flag" not in result.source
     assert any(fix.rule == "VY093" for fix in result.fixes)
+
+
+@pytest.mark.parametrize(
+    ("source_version", "target_version"), [("0.3.3", "0.3.10"), ("0.4.0", "0.4.3")]
+)
+def test_reserved_flag_storage_is_untouched_outside_version_crossing(
+    config, source_version: str, target_version: str
+) -> None:
+    source = f"""# @version {source_version}
+flag: public(bool)
+"""
+
+    result = apply_rules(source, config(target_version=target_version, select=frozenset({"VY093"})))
+
+    assert result.source == source
+    assert not result.fixes
 
 
 def test_reserved_flag_getter_ignores_documented_function_examples(config) -> None:
