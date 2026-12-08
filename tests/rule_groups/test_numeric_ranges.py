@@ -438,6 +438,26 @@ def f(pool_count: uint256) -> uint256:
     assert not [diag for diag in result.diagnostics if diag.rule == "VYD017"]
 
 
+def test_sentinel_break_range_keeps_stop_assigned_in_loop(config) -> None:
+    source = """# @version 0.3.10
+@external
+def f() -> uint256:
+    limit: uint256 = 3
+    count: uint256 = 0
+    for i in range(4):
+        if i >= limit:
+            break
+        count += 1
+        limit = 0
+    return count
+"""
+
+    result = apply_rules(source, config(aggressive=True))
+
+    assert "for i: uint256 in range(4):\n        if i >= limit:\n            break" in result.source
+    assert not any(fix.rule == "VY071" for fix in result.fixes)
+
+
 def test_sentinel_range_selection_does_not_leak_aggressive_edits(config) -> None:
     source = """# @version 0.3.10
 MAX_POOLS: constant(uint256) = 2000
