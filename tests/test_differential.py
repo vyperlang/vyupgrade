@@ -255,14 +255,15 @@ def f(x: uint256, k: int256) -> uint256:
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
 
 
-def test_shift_uses_compiler_types_after_a_builtin_import_rewrite(tmp_path: Path) -> None:
+def test_shift_uses_compiler_types_after_other_rewrites(tmp_path: Path) -> None:
     entry = _validated_migration(tmp_path, """# @version 0.3.10
 from vyper.interfaces import ERC20
 
 @external
 @pure
-def f(x: uint256, k: int256) -> uint256:
-    return shift(x, unsafe_sub(k, 195))
+def f(x: uint256, k: int256, token: ERC20) -> uint256:
+    y: uint256 = x / 2
+    return shift(shift(y, k), unsafe_sub(k, 195))
 
 @external
 @pure
@@ -270,6 +271,8 @@ def g(x: uint256, data: Bytes[32]) -> uint256:
     return shift(x, unsafe_sub(len(data), 1))
 """, "0.5.0b1")
     assert "from ethereum.ercs import IERC20" in entry.rewrite.source
+    assert "token: IERC20" in entry.rewrite.source
+    assert "x // 2" in entry.rewrite.source
     assert "shift(" not in entry.rewrite.source
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass, replace
 import re
 
 from ..analysis import SourceFacts, infer_expr_type, is_integer_type, normalize_type
@@ -76,23 +77,74 @@ def runtime_shift_replacement(
     return None
 
 
-def compiler_shift_amount_types(context: RuleContext) -> dict[int, str]:
+@dataclass(frozen=True)
+class _AmountSite:
+    span: SourceSpan
+    integer_type: str
+
+
+@dataclass
+class ShiftAmountTypes:
+    _sites: dict[int, _AmountSite]
+
+    def at(self, call_start: int) -> str | None:
+        site = self._sites.get(call_start)
+        return site.integer_type if site is not None else None
+
+    def apply_edits(self, edits: list[TextEdit]) -> None:
+        sites = {}
+        for call_start, site in self._sites.items():
+            call_offset = amount_offset = 0
+            for edit in edits:
+                if (
+                    edit.start <= call_start < edit.end
+                    or (edit.start < site.span.end and site.span.start < edit.end)
+                ):
+                    break
+                delta = len(edit.replacement) - (edit.end - edit.start)
+                if edit.end <= call_start:
+                    call_offset += delta
+                if edit.end <= site.span.start:
+                    amount_offset += delta
+            else:
+                sites[call_start + call_offset] = replace(
+                    site, span=replace(site.span, start=site.span.start + amount_offset),
+                )
+        self._sites = sites
+
+
+def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
     facts = context.compiler_facts
     evidence = facts.external_calls or {}
     types = evidence.get("shift_amounts")
     if not types or facts.ast is None or context.original_source is None:
-        return {}
+        return ShiftAmountTypes({})
     original = CompilerSource(context.original_source)
-    module = node_span(root_ast(facts.ast))
-    if module is None or not original.matches_digest(evidence.get("source_sha256sum")):
-        return {}
-    spans: dict[SourceSpan, str] = {}
+    module = root_ast(facts.ast)
+    module_span = node_span(module)
+    if module_span is None or not original.matches_digest(evidence.get("source_sha256sum")):
+        return ShiftAmountTypes({})
+    spans: dict[SourceSpan, _AmountSite] = {}
     for call in calls(facts.ast, "shift"):
         amount_type = types.get(str(call.node.get("node_id")))
-        if amount_type and (span := original.span(call.node, source_id=module.source_id)):
-            spans[span] = amount_type
-    starts = unchanged_call_starts(context, original, list(spans))
-    return {starts[span.start]: kind for span, kind in spans.items() if span.start in starts}
+        if not amount_type or len(call.args) != 2:
+            continue
+        span = original.span(call.node, source_id=module_span.source_id)
+        amount = original.span(call.args[1], source_id=module_span.source_id)
+        if (
+            span is not None
+            and amount is not None
+            and span.start < amount.start < amount.end < span.end
+        ):
+            spans[span] = _AmountSite(amount, amount_type)
+    starts = unchanged_call_starts(context, original, module, module_span.source_id, list(spans))
+    sites = {}
+    for call, site in spans.items():
+        start = starts.get(call.start)
+        if start is not None:
+            amount_start = site.span.start + (start - call.start)
+            sites[start] = replace(site, span=replace(site.span, start=amount_start))
+    return ShiftAmountTypes(sites)
 
 
 def _inline_integer_constants(expr: str, constants: dict[str, int]) -> str:

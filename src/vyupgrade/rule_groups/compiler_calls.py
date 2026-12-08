@@ -6,7 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 import re
 from dataclasses import dataclass, field
-from tokenize import NAME, TokenInfo
+from tokenize import NAME, OP, TokenInfo
 from typing import Any
 
 from ..analysis import SourceFacts, parse_source_facts
@@ -56,46 +56,112 @@ class _Tokens:
         return self.lines[row - 1] + column
 
 
-def _align(
-    original: _Tokens,
-    current: _Tokens,
-    name: str,
-    renames: set[tuple[str, str]],
-    statements: set[tuple[str, str]],
-    original_names: set[int],
-    changed_bindings: set[str],
-) -> tuple[dict[int, int], dict[int, int]] | None:
-    """Match the entire function, including its signature, statement order and scopes."""
-    old = original.functions.get(name)
-    new = current.functions.get(name)
-    if not old or not new or len(old) != len(new):
-        return None
-    starts, ends = {}, {}
-    for left, right in zip(old, new, strict=True):
-        if left[0].line[: left[0].start[1]] != right[0].line[: right[0].start[1]]:
+@dataclass(frozen=True)
+class _Alignment:
+    original: _Tokens
+    current: _Tokens
+    before: SourceFacts
+    after: SourceFacts
+    aliases: dict[str, str]
+    original_names: set[int]
+    changed_bindings: set[str]
+    statements: set[tuple[str, str]]
+    integer_division: bool
+
+    @classmethod
+    def from_context(
+        cls,
+        context: RuleContext,
+        source: CompilerSource,
+        module: dict,
+        source_id: int,
+        *,
+        allow_integer_division: bool = False,
+    ) -> _Alignment | None:
+        original, current = _Tokens(source.original), _Tokens(context.source)
+        if not _same_import_bindings(original, current, context.prior_fixes):
             return None
-        if any(token.type == NAME and token.string in changed_bindings for token in left):
-            return None
-        if len(left) == len(right) and all(
-            a.string == b.string
-            or (
-                a.type == b.type == NAME
-                and original.offset(a.start) in original_names
-                and (a.string, b.string) in renames
+        before = parse_source_facts(original.source)
+        aliases = dict(_identifier_renames(context, module["body"], before))
+        original_names = {
+            span.start
+            for node in iter_nodes(module, "Name")
+            if isinstance(node.get("id"), str)
+            and node["id"] in aliases
+            and (span := source.span(node, source_id=source_id))
+        }
+        statements = {
+            (fix.before.strip(), fix.after.strip())
+            for fix in context.prior_fixes
+            if fix.rule in {"VY070", "VY112"}
+        }
+        integer_division = allow_integer_division and any(
+            fix.rule == "VY050" for fix in context.prior_fixes
+        )
+        return cls(
+            original,
+            current,
+            before,
+            context.facts,
+            aliases,
+            original_names,
+            _changed_bindings(before, context.facts, aliases),
+            statements,
+            integer_division,
+        )
+
+    def _matches(self, old: TokenInfo, new: TokenInfo, renames: set[tuple[str, str]]) -> bool:
+        if old.string == new.string:
+            return True
+        if old.type == new.type == NAME:
+            return (
+                self.original.offset(old.start) in self.original_names
+                and (old.string, new.string) in renames
             )
-            for a, b in zip(left, right, strict=True)
-        ):
-            for a, b in zip(left, right, strict=True):
-                starts[original.offset(a.start)] = current.offset(b.start)
-                ends[original.offset(a.end)] = current.offset(b.end)
-            continue
-        # This exact statement was replaced earlier. Its interior has no
-        # provenance; later sites in the same function can still use their spans.
-        before = original.source[original.offset(left[0].start) : original.offset(left[-1].end)]
-        after = current.source[current.offset(right[0].start) : current.offset(right[-1].end)]
-        if (before, after) not in statements:
+        return (
+            self.integer_division
+            and old.type == new.type == OP
+            and (old.string, new.string) == ("/", "//")
+        )
+
+    def function_offsets(self, name: str) -> tuple[dict[int, int], dict[int, int]] | None:
+        old = self.original.functions.get(name)
+        new = self.current.functions.get(name)
+        if not old or not new or len(old) != len(new):
             return None
-    return starts, ends
+        local = self.before.function_vars.get(old[0][0].start[0], {})
+        renames = {(a, b) for a, b in self.aliases.items() if a not in local and b not in local}
+        starts, ends = {}, {}
+        for left, right in zip(old, new, strict=True):
+            if left[0].line[: left[0].start[1]] != right[0].line[: right[0].start[1]]:
+                return None
+            if any(token.type == NAME and token.string in self.changed_bindings for token in left):
+                return None
+            if len(left) == len(right) and all(
+                self._matches(a, b, renames) for a, b in zip(left, right, strict=True)
+            ):
+                for a, b in zip(left, right, strict=True):
+                    starts[self.original.offset(a.start)] = self.current.offset(b.start)
+                    ends[self.original.offset(a.end)] = self.current.offset(b.end)
+                continue
+            # Replaced statements have no call-site provenance.
+            before = self.original.source[
+                self.original.offset(left[0].start) : self.original.offset(left[-1].end)
+            ]
+            after = self.current.source[
+                self.current.offset(right[0].start) : self.current.offset(right[-1].end)
+            ]
+            if (before, after) not in self.statements:
+                return None
+        return starts, ends
+
+    def preserves_call(self, span: SourceSpan, start: int, end: int) -> bool:
+        original_call = self.original.source[span.start : span.end]
+        if original_call != self.current.source[start:end]:
+            return False
+        before = self.before.vars_at_line(bisect_right(self.original.lines, span.start))
+        after = self.after.vars_at_line(bisect_right(self.current.lines, start))
+        return all(before.get(name) == after.get(name) for name in code_identifiers(original_call))
 
 
 @dataclass(frozen=True)
@@ -162,17 +228,22 @@ class _Program:
 
 
 def unchanged_call_starts(
-    context: RuleContext, original: CompilerSource, spans: list[SourceSpan],
+    context: RuleContext,
+    original: CompilerSource,
+    module: dict,
+    source_id: int,
+    spans: list[SourceSpan],
 ) -> dict[int, int]:
     """Map original call starts to the current revision when their bindings still match."""
-    before, after = _Tokens(original.original), _Tokens(context.source)
-    if not _same_import_bindings(before, after, context.prior_fixes):
+    alignment = _Alignment.from_context(
+        context, original, module, source_id, allow_integer_division=True
+    )
+    if alignment is None:
         return {}
-    changed_bindings = _changed_bindings(parse_source_facts(before.source), context.facts, {})
     starts: dict[int, int] = {}
     ends: dict[int, int] = {}
-    for name in before.functions:
-        aligned = _align(before, after, name, set(), set(), set(), changed_bindings)
+    for name in alignment.original.functions:
+        aligned = alignment.function_offsets(name)
         if aligned is not None:
             function_starts, function_ends = aligned
             starts.update(function_starts)
@@ -181,7 +252,7 @@ def unchanged_call_starts(
         span.start: starts[span.start]
         for span in spans
         if span.start in starts and span.end in ends
-        and before.source[span.start : span.end] == after.source[starts[span.start] : ends[span.end]]
+        and alignment.preserves_call(span, starts[span.start], ends[span.end])
     }
 
 
@@ -211,50 +282,33 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
         or not all(isinstance(n, dict) for n in module["body"])
     ):
         return None
-    original, current = _Tokens(context.original_source), _Tokens(context.source)
-    if not _same_import_bindings(original, current, context.prior_fixes):
+    alignment = _Alignment.from_context(context, source, module, module_span.source_id)
+    if alignment is None:
         return None
-    before = parse_source_facts(context.original_source)
     module_body = module["body"]
-    renames = _identifier_renames(context, module_body, before)
-    aliases = dict(renames)
-    changed_bindings = _changed_bindings(before, context.facts, aliases)
-    original_names = {
-        span.start
-        for n in iter_nodes(module, "Name")
-        if isinstance(n.get("id"), str)
-        and n["id"] in aliases
-        and (span := source.span(n, source_id=module_span.source_id))
-    }
-    statements = {
-        (fix.before.strip(), fix.after.strip())
-        for fix in context.prior_fixes
-        if fix.rule in {"VY070", "VY112"}
-    }
     local_interfaces = {
         n["name"]
         for n in module_body
         if n.get("ast_type") == "InterfaceDef" and isinstance(n.get("name"), str)
     }
     program = _Program(
-        source, module_span.source_id, current, external, members, local_interfaces, aliases
+        source,
+        module_span.source_id,
+        alignment.current,
+        external,
+        members,
+        local_interfaces,
+        alignment.aliases,
     )
     taken = code_identifiers(context.source)
     edits, fixes, owned = [], [], set()
-    local_vars = {
-        name: before.function_vars.get(row, {}) for row, name in before.function_names.items()
-    }
     for function in module_body:
         if function.get("ast_type") != "FunctionDef":
             continue
         name = function.get("name")
         if not isinstance(name, str) or not name.isidentifier():
             return None
-        local = local_vars.get(name, {})
-        safe_renames = {(a, b) for a, b in renames if a not in local and b not in local}
-        aligned = _align(
-            original, current, name, safe_renames, statements, original_names, changed_bindings
-        )
+        aligned = alignment.function_offsets(name)
         if aligned is None:
             continue
         next_taken = taken.copy()

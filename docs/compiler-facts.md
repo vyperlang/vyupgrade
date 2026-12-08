@@ -131,9 +131,10 @@ receivers get keywords and parentheses at their own boundaries. When a
 function cannot be matched, the current-source rules take over.
 
 VY111 reuses the function alignment when the current source alone does not
-resolve a runtime shift amount. The original call must still have the same
-text and bindings. The rewrite checks both operands for side effects before
-emitting a sign test and the corresponding shift operators.
+resolve a runtime shift amount. The original call must match the current
+text and bindings before VY111 starts. A nested shift rewrite can carry the
+outer call’s type forward when the amount is unchanged. The rewrite checks
+both operands for side effects before emitting shift operators.
 
 `VYD025` flags an interface edit that could turn a read-only external call
 into a state-changing call, reject a previously permitted call, or make an
