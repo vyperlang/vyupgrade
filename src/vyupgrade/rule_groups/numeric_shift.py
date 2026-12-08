@@ -6,7 +6,7 @@ import ast
 from dataclasses import dataclass, replace
 import re
 
-from ..analysis import SourceFacts, infer_expr_type, is_integer_type, normalize_type
+from ..analysis import INT_TYPE_RE, SourceFacts, infer_expr_type, is_integer_type, normalize_type
 from ..ast_facts import CompilerSource, SourceSpan, calls, node_span, root_ast
 from ..rule_helpers import operator_operand
 from ..rule_registry import RuleContext
@@ -117,7 +117,16 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
     facts = context.compiler_facts
     evidence = facts.external_calls or {}
     types = evidence.get("shift_amounts")
-    if not types or facts.ast is None or context.original_source is None:
+    if (
+        not isinstance(types, dict)
+        or not types
+        or facts.ast is None
+        or context.original_source is None
+        or not all(
+            isinstance(src, str) and isinstance(kind, str) and INT_TYPE_RE.fullmatch(kind)
+            for src, kind in types.items()
+        )
+    ):
         return ShiftAmountTypes({})
     original = CompilerSource(context.original_source)
     module = root_ast(facts.ast)
@@ -126,17 +135,15 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
         return ShiftAmountTypes({})
     spans: dict[SourceSpan, _AmountSite] = {}
     for call in calls(facts.ast, "shift"):
-        amount_type = types.get(str(call.node.get("node_id")))
-        if not amount_type or len(call.args) != 2:
-            continue
         span = original.span(call.node, source_id=module_span.source_id)
+        if span is None or len(call.args) != 2 or call.node["src"] not in types:
+            continue
         amount = original.span(call.args[1], source_id=module_span.source_id)
         if (
-            span is not None
-            and amount is not None
+            amount is not None
             and span.start < amount.start < amount.end < span.end
         ):
-            spans[span] = _AmountSite(amount, amount_type)
+            spans[span] = _AmountSite(amount, types[call.node["src"]])
     starts = unchanged_call_starts(context, original, module, module_span.source_id, list(spans))
     sites = {}
     for call, site in spans.items():

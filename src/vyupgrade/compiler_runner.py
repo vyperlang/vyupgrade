@@ -438,8 +438,6 @@ def _shift_amount_types_0310(
     original: set[tuple[int, str]], typed_calls: list[vy_ast.Call],
 ) -> dict[str, str]:
     from vyper import ast as vy_ast
-    from vyper.semantics.types.base import VyperType
-    from vyper.semantics.types.primitives import IntegerT
 
     types = {}
     for node in typed_calls:
@@ -450,16 +448,40 @@ def _shift_amount_types_0310(
         ):
             continue
         amount = node.args[1]
-        amount_type = amount._metadata.get("type")
-        # A literal-only expression can select a width by inference order.
-        if isinstance(amount_type, IntegerT) and any(
-                isinstance(term._metadata.get("type"), VyperType)
-            for term in amount.get_descendants(
-                (vy_ast.Name, vy_ast.Attribute, vy_ast.Subscript), include_self=True
-            )
-        ):
-            types[str(node.node_id)] = str(amount_type)
+        if _fixed_integer_type_0310(amount):
+            types[node.src] = str(amount._metadata["type"])
     return types
+
+
+def _fixed_integer_type_0310(node: vy_ast.VyperNode) -> bool:
+    from vyper import ast as vy_ast
+    from vyper.builtins.functions import (
+        Abs, Convert, Len, Max, Min, UnsafeAdd, UnsafeDiv, UnsafeMul, UnsafeSub,
+    )
+    from vyper.semantics.types.primitives import IntegerT
+
+    integer_type = node._metadata.get("type")
+    if not isinstance(integer_type, IntegerT):
+        return False
+    if isinstance(node, vy_ast.Call):
+        callee_type = node.func._metadata.get("type")
+        # These builtins select a common operand type even when all operands
+        # are ambiguous. A cached singleton on the call alone proves too little.
+        if isinstance(callee_type, (Max, Min, UnsafeAdd, UnsafeDiv, UnsafeMul, UnsafeSub)):
+            return any(_fixed_integer_type_0310(arg) for arg in node.args)
+        return isinstance(callee_type, (Abs, Convert, Len))
+    if isinstance(node, vy_ast.IfExp):
+        return _fixed_integer_type_0310(node.body) or _fixed_integer_type_0310(node.orelse)
+    if isinstance(node, vy_ast.UnaryOp):
+        return _fixed_integer_type_0310(node.operand)
+    if isinstance(node, vy_ast.BinOp):
+        return _fixed_integer_type_0310(node.left) or (
+            not isinstance(node.op, (vy_ast.LShift, vy_ast.RShift))
+            and _fixed_integer_type_0310(node.right)
+        )
+    return isinstance(node, (vy_ast.Name, vy_ast.Attribute, vy_ast.Subscript)) and (
+        node._metadata.get("possible_types_from_node_False") == [integer_type]
+    )
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

@@ -255,6 +255,24 @@ def f(x: uint256, k: int256) -> uint256:
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
 
 
+@pytest.mark.parametrize(
+    "amount",
+    ["1 if flag else 2", "unsafe_sub(1 if k > 0 else 2, 195)"],
+)
+def test_shift_keeps_amounts_with_contextually_inferred_integer_width(
+    tmp_path: Path, amount: str,
+) -> None:
+    entry = _validated_migration(tmp_path, f"""# @version 0.3.10
+
+@external
+@pure
+def f(x: uint256, flag: bool, k: int256) -> uint256:
+    return shift(x, {amount})
+""", "0.5.0b1")
+    assert f"return shift(x, {amount})" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+
+
 def test_shift_uses_compiler_types_after_other_rewrites(tmp_path: Path) -> None:
     entry = _validated_migration(tmp_path, """# @version 0.3.10
 from vyper.interfaces import ERC20
