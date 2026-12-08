@@ -438,6 +438,7 @@ def _shift_amount_types_0310(
     original: set[tuple[int, str]], typed_calls: list[vy_ast.Call],
 ) -> dict[str, str]:
     from vyper import ast as vy_ast
+    from vyper.semantics.types.base import VyperType
     from vyper.semantics.types.primitives import IntegerT
 
     types = {}
@@ -452,7 +453,7 @@ def _shift_amount_types_0310(
         amount_type = amount._metadata.get("type")
         # A literal-only expression can select a width by inference order.
         if isinstance(amount_type, IntegerT) and any(
-            isinstance(term._metadata.get("type"), IntegerT)
+                isinstance(term._metadata.get("type"), VyperType)
             for term in amount.get_descendants(
                 (vy_ast.Name, vy_ast.Attribute, vy_ast.Subscript), include_self=True
             )

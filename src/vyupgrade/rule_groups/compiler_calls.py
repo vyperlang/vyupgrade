@@ -166,7 +166,7 @@ def unchanged_call_starts(
 ) -> dict[int, int]:
     """Map original call starts to the current revision when their bindings still match."""
     before, after = _Tokens(original.original), _Tokens(context.source)
-    if not _same_import_bindings(before, after, ()):
+    if not _same_import_bindings(before, after, context.prior_fixes):
         return {}
     changed_bindings = _changed_bindings(parse_source_facts(before.source), context.facts, {})
     starts: dict[int, int] = {}
