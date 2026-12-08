@@ -1,8 +1,8 @@
 # Compiler-backed rewrites
 
 Each source compilation produces evidence about one captured file. The rewrite
-pipeline can use that evidence to choose external call syntax and to name
-custom error arguments. The target compiler still validates the exact output
+pipeline can use that evidence to choose external call syntax, type shift
+amounts, and name custom error arguments. The target compiler still validates the exact output
 and the normal ABI, method identifier, and storage checks still govern writes.
 
 ## Architecture decision
@@ -86,7 +86,7 @@ shift, and numeric conversion rules use the same lookup. A rule can consult
 
 | Source compiler | Evidence | Use |
 | --- | --- | --- |
-| Managed Vyper 0.3.10 | Folded, type-checked call sites joined to the original syntax tree by node ID, span and method | Call mode, discarded return type, and the distinction between native array members and external methods |
+| Managed Vyper 0.3.10 | Folded, type-checked call sites joined to the original syntax tree by node ID, span and callee | Call mode, discarded return type, native array members, and runtime shift amount types |
 | Managed Vyper 0.4.3 | Annotated syntax trees for the compiled roots and imported modules, matched to the captured files by overlay path and source digest | Exceeded interface return bounds and call sites in the captured closure |
 | Vyper 0.5.0a3 and 0.5.0b1 | Public annotated syntax tree, including imported Vyper declarations | Ordered field names for a positional custom error when targeting 0.5.0b2 or later |
 | Other source versions, explicit 0.3.10 executables, or missing optional evidence | Current-source bindings and existing migration rules | Local rewrites and diagnostics for unresolved cases |
@@ -129,6 +129,11 @@ whole-statement replacement can be skipped, but the rule takes no source spans
 from its changed interior. Nested argument calls and calls on returned
 receivers get keywords and parentheses at their own boundaries. When a
 function cannot be matched, the current-source rules take over.
+
+VY111 reuses the function alignment when the current source alone does not
+resolve a runtime shift amount. The original call must still have the same
+text and bindings. The rewrite checks both operands for side effects before
+emitting a sign test and the corresponding shift operators.
 
 `VYD025` flags an interface edit that could turn a read-only external call
 into a state-changing call, reject a previously permitted call, or make an

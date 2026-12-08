@@ -15,6 +15,10 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vyper import ast as vy_ast
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
@@ -357,18 +361,27 @@ def _external_calls_0310(compiler_data):
         return {}
     source_sha256sum = hashlib.sha256(source[:-1].encode("utf-8")).hexdigest()
     # The regular semantic phase folds constants, including array bounds.
-    # Only export calls whose ID, full span and method survive that transformation.
+    # Only export calls whose ID, full span and callee survive that transformation.
+    original_calls = compiler_data.vyper_module.get_descendants(vy_ast.Call)
     original = {
         (node.node_id, node.src, node.func.attr)
-        for node in compiler_data.vyper_module.get_descendants(vy_ast.Call)
+        for node in original_calls
         if isinstance(node.func, vy_ast.Attribute)
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
-    if not original:
+    original_shifts = {
+        (node.node_id, node.src)
+        for node in original_calls
+        if isinstance(node.func, vy_ast.Name)
+        and node.func.id == "shift"
+        and not isinstance(node.args[1], (vy_ast.Name, vy_ast.Int))
+    }
+    if not original and not original_shifts:
         return None
     calls = []
     member_calls = []
-    for node in compiler_data.vyper_module_folded.get_descendants(vy_ast.Call):
+    typed_calls = compiler_data.vyper_module_folded.get_descendants(vy_ast.Call)
+    for node in typed_calls:
         callee = node.func
         if (
             not isinstance(callee, vy_ast.Attribute)
@@ -413,7 +426,39 @@ def _external_calls_0310(compiler_data):
                     else None,
                 }
             )
-    return {"source_sha256sum": source_sha256sum, "calls": calls, "member_calls": member_calls}
+    return {
+        "source_sha256sum": source_sha256sum,
+        "calls": calls,
+        "member_calls": member_calls,
+        "shift_amounts": _shift_amount_types_0310(original_shifts, typed_calls),
+    }
+
+
+def _shift_amount_types_0310(
+    original: set[tuple[int, str]], typed_calls: list[vy_ast.Call],
+) -> dict[str, str]:
+    from vyper import ast as vy_ast
+    from vyper.semantics.types.primitives import IntegerT
+
+    types = {}
+    for node in typed_calls:
+        if (
+            (node.node_id, node.src) not in original
+            or not isinstance(node.func, vy_ast.Name)
+            or node.func.id != "shift"
+        ):
+            continue
+        amount = node.args[1]
+        amount_type = amount._metadata.get("type")
+        # A literal-only expression can select a width by inference order.
+        if isinstance(amount_type, IntegerT) and any(
+            isinstance(term._metadata.get("type"), IntegerT)
+            for term in amount.get_descendants(
+                (vy_ast.Name, vy_ast.Attribute, vy_ast.Subscript), include_self=True
+            )
+        ):
+            types[str(node.node_id)] = str(amount_type)
+    return types
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

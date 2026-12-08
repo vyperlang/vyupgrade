@@ -28,7 +28,11 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .numeric_shift import constant_shift_replacement, runtime_shift_replacement
+from .numeric_shift import (
+    compiler_shift_amount_types,
+    constant_shift_replacement,
+    runtime_shift_replacement,
+)
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
 )
@@ -451,6 +455,7 @@ def _replace_shift_builtin(
         mask = current_context.code_mask
         constant_values = integer_constant_values(current, rule_context.compiler_facts.ast)
         facts = current_context.facts
+        compiler_types = compiler_shift_amount_types(current_context)
         fixes: list[Fix] = []
         diagnostics: list[Diagnostic] = []
         edits: list[TextEdit] = []
@@ -482,7 +487,7 @@ def _replace_shift_builtin(
                 constant_shift_replacement(value, amount)
                 if amount is not None else runtime_shift_replacement(
                     value, shift_by, facts.vars_at_line(line_number(current, match.start())), facts,
-                    constant_values,
+                    constant_values, compiler_amount_type=compiler_types.get(match.start()),
                 )
             )
             if replacement is None:

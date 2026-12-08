@@ -6,8 +6,11 @@ import ast
 import re
 
 from ..analysis import SourceFacts, infer_expr_type, is_integer_type, normalize_type
+from ..ast_facts import CompilerSource, SourceSpan, calls, node_span, root_ast
 from ..rule_helpers import operator_operand
+from ..rule_registry import RuleContext
 from ..source import TextEdit, apply_edits, find_matching
+from .compiler_calls import unchanged_call_starts
 from .numeric_types import is_signed_integer_type, is_unsigned_integer_type
 
 # Builtins without side effects. The sign-dispatching rewrite evaluates the amount
@@ -40,6 +43,7 @@ def constant_shift_replacement(value: str, amount: int) -> str:
 def runtime_shift_replacement(
     value: str, amount: str, vars_for_line: dict[str, str], facts: SourceFacts,
     constant_values: dict[str, int] | None = None,
+    *, compiler_amount_type: str | None = None,
 ) -> str | None:
     """Return ``<<``/``>>`` source equal to ``shift(value, amount)``, or None.
 
@@ -53,6 +57,7 @@ def runtime_shift_replacement(
     if not (_pure(value) and _pure(amount)):
         return None
     amount_type = integer_expression_type(amount, vars_for_line, facts, constant_values)
+    amount_type = amount_type or compiler_amount_type
     amount = _inline_integer_constants(amount, constant_values or {})
     shifted, distance = operator_operand(value), operator_operand(amount)
     if is_signed_integer_type(amount_type):
@@ -69,6 +74,25 @@ def runtime_shift_replacement(
     if is_unsigned_integer_type(amount_type):
         return f"({shifted} << {distance})"
     return None
+
+
+def compiler_shift_amount_types(context: RuleContext) -> dict[int, str]:
+    facts = context.compiler_facts
+    evidence = facts.external_calls or {}
+    types = evidence.get("shift_amounts")
+    if not types or facts.ast is None or context.original_source is None:
+        return {}
+    original = CompilerSource(context.original_source)
+    module = node_span(root_ast(facts.ast))
+    if module is None or not original.matches_digest(evidence.get("source_sha256sum")):
+        return {}
+    spans: dict[SourceSpan, str] = {}
+    for call in calls(facts.ast, "shift"):
+        amount_type = types.get(str(call.node.get("node_id")))
+        if amount_type and (span := original.span(call.node, source_id=module.source_id)):
+            spans[span] = amount_type
+    starts = unchanged_call_starts(context, original, list(spans))
+    return {starts[span.start]: kind for span, kind in spans.items() if span.start in starts}
 
 
 def _inline_integer_constants(expr: str, constants: dict[str, int]) -> str:

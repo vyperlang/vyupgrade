@@ -10,7 +10,7 @@ from tokenize import NAME, TokenInfo
 from typing import Any
 
 from ..analysis import SourceFacts, parse_source_facts
-from ..ast_facts import CompilerSource, iter_nodes, node_span
+from ..ast_facts import CompilerSource, SourceSpan, iter_nodes, node_span
 from ..models import Fix
 from ..rule_registry import RuleContext
 from ..source import (
@@ -159,6 +159,30 @@ class _Program:
     members: dict[int, _Site]
     local_interfaces: set[str]
     aliases: dict[str, str]
+
+
+def unchanged_call_starts(
+    context: RuleContext, original: CompilerSource, spans: list[SourceSpan],
+) -> dict[int, int]:
+    """Map original call starts to the current revision when their bindings still match."""
+    before, after = _Tokens(original.original), _Tokens(context.source)
+    if not _same_import_bindings(before, after, ()):
+        return {}
+    changed_bindings = _changed_bindings(parse_source_facts(before.source), context.facts, {})
+    starts: dict[int, int] = {}
+    ends: dict[int, int] = {}
+    for name in before.functions:
+        aligned = _align(before, after, name, set(), set(), set(), changed_bindings)
+        if aligned is not None:
+            function_starts, function_ends = aligned
+            starts.update(function_starts)
+            ends.update(function_ends)
+    return {
+        span.start: starts[span.start]
+        for span in spans
+        if span.start in starts and span.end in ends
+        and before.source[span.start : span.end] == after.source[starts[span.start] : ends[span.end]]
+    }
 
 
 def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]] | None:
