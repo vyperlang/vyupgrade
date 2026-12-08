@@ -335,7 +335,7 @@ def f() -> DynArray[address, 8]:
 
 
 def test_loop_variable_type_annotation_for_literal_enum_member_list(config) -> None:
-    source = """# @version 0.3.10
+    source = '''# @version 0.3.10
 enum Epoch:
     SLEEP  # 1
     COLLECT  # 2
@@ -346,11 +346,17 @@ EPOCH_TIMESTAMPS: constant(uint256[9]) = [0, 10, 20, 30, 40, 50, 60, 70, 80]
 
 @internal
 def _epoch_ts(ts: uint256) -> Epoch:
+    """
+    Example:
+        enum Epoch:
+            COLLECT
+            SLEEP
+    """
     for epoch in [Epoch.SLEEP, Epoch.COLLECT, Epoch.EXCHANGE, Epoch.FORWARD]:
         if ts < EPOCH_TIMESTAMPS[2 * convert(epoch, uint256)]:
             return epoch
     raise "Bad Epoch"
-"""
+'''
 
     result = apply_rules(source, config())
 

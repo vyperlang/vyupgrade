@@ -22,6 +22,7 @@ from ..source import (
     apply_edits,
     find_matching,
     line_number,
+    lone_cr_as_lf,
     split_top_level_arg_spans,
     split_top_level_args,
     span_is_code,
@@ -44,7 +45,7 @@ def _typed_range_loops(rule_context: RuleContext) -> tuple[str, list[Fix], list[
     edits: list[TextEdit] = []
     facts = rule_context.facts
     mask = rule_context.code_mask
-    flag_member_values = _flag_or_enum_member_values(source)
+    flag_member_values = _flag_or_enum_member_values(rule_context)
     pattern = re.compile(
         r"^([ \t]*)for[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+in[ \t]+(.+?):", re.MULTILINE
     )
@@ -330,14 +331,22 @@ def _literal_flag_member_list(
     return _FlagMemberList(type_name, f"[{', '.join(values)}]")
 
 
-def _flag_or_enum_member_values(source: str) -> dict[str, dict[str, int]]:
+def _flag_or_enum_member_values(rule_context: RuleContext) -> dict[str, dict[str, int]]:
+    source = rule_context.source
+    mask = rule_context.code_mask
     values: dict[str, dict[str, int]] = {}
     current_name: str | None = None
     current_indent = 0
     next_value = 1
-    for raw_line in source.splitlines():
+    for offset, raw_line in zip(
+        rule_context.line_offsets, lone_cr_as_lf(source).split("\n"), strict=True
+    ):
         stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
+        if (
+            not stripped
+            or stripped.startswith("#")
+            or not _line_match_starts_outside_string(source, mask, offset)
+        ):
             continue
         indent = len(raw_line) - len(raw_line.lstrip(" \t"))
         if current_name is not None and indent <= current_indent:
