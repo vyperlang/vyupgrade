@@ -281,8 +281,9 @@ modern Python interpreter.
   rewrites mismatched constructor casts to the declared storage interface type.
 - Dynamic `range` bounds: `VY071` adds inferred `bound=` for two-argument
   ranges. In aggressive mode, `VY071` also collapses leading `if`/`break`
-  sentinel loops into bounded single-argument ranges when the removed block is
-  behavior-preserving. `VYD011` flags two-argument ranges where the bound is not
+  sentinel loops into bounded single-argument ranges when the stop is a
+  nonnegative constant or an unsigned name the loop leaves unchanged.
+  `VYD011` flags two-argument ranges where the bound is not
   inferable. `VYD017` flags sentinel loops that can be collapsed only under
   `--aggressive`.
 - Builtin ERC interface import path changed: `VY020` rewrites known imports and

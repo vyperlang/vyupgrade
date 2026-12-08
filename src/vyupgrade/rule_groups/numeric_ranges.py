@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
+from io import StringIO
 
 from ..analysis import (
     SourceFacts,
@@ -390,7 +392,7 @@ def _sentinel_range_bound(
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
     edits: list[TextEdit] = []
-    lines = source.splitlines(keepends=True)
+    lines = StringIO(source, newline="").readlines()
     line_offsets = _line_offsets(lines)
     pattern = re.compile(
         r"^(?P<indent>[ \t]*)for[ \t]+(?P<var>[A-Za-z_][A-Za-z0-9_]*)(?:[ \t]*:[^:\n]+?)?[ \t]+in[ \t]+range[ \t]*\(",
@@ -423,11 +425,17 @@ def _sentinel_range_bound(
         sentinel = _sentinel_break_for_loop(lines, line_offsets, loop_line, match.group("var"))
         if sentinel is None:
             continue
-        vars_for_line = rule_context.facts.vars_at_line(loop_line + 1)
-        if _sentinel_stop_may_be_negative(
-            sentinel.stop, constant_values, vars_for_line, rule_context.facts
-        ):
-            continue
+        stop_value = eval_integer_constant_expr(sentinel.stop, constant_values)
+        if stop_value is not None:
+            if stop_value < 0:
+                continue
+        else:
+            loop_end = _block_end(lines, loop_line + 1, _line_indent(lines[loop_line]))
+            body = source[line_offsets[loop_line + 1] : line_offsets[loop_end]]
+            if not _sentinel_stop_is_stable(
+                sentinel.stop, body, match.group("var"), rule_context.facts.vars_at_line(loop_line + 1)
+            ):
+                continue
         if not config.aggressive:
             if rule_context.is_enabled("VYD017"):
                 diagnostics.append(
@@ -440,7 +448,9 @@ def _sentinel_range_bound(
             continue
         if not rule_context.is_enabled("VY071"):
             continue
-        stop = _bounded_sentinel_stop(sentinel.stop, bound_arg, bound_value, constant_values)
+        stop = sentinel.stop
+        if stop_value is None or stop_value > bound_value:
+            stop = f"min({stop}, {bound_arg})"
         edits.append(TextEdit(match.end() + arg_start, match.end() + arg_end, stop))
         edits.append(TextEdit(close, close, f", bound={bound_arg}"))
         edits.append(TextEdit(sentinel.start, sentinel.end, ""))
@@ -466,26 +476,25 @@ class _SentinelBreak:
     stop: str
 
 
-def _bounded_sentinel_stop(
-    stop: str, bound_arg: str, bound_value: int, constant_values: dict[str, int]
-) -> str:
-    stop_value = eval_integer_constant_expr(stop, constant_values)
-    if stop_value is not None and stop_value <= bound_value:
-        return stop
-    return f"min({stop}, {bound_arg})"
-
-
-def _sentinel_stop_may_be_negative(
+def _sentinel_stop_is_stable(
     stop: str,
-    constant_values: dict[str, int],
+    body: str,
+    loop_var: str,
     vars_for_line: dict[str, str],
-    facts: SourceFacts,
 ) -> bool:
-    stop_value = eval_integer_constant_expr(stop, constant_values)
-    if stop_value is not None:
-        return stop_value < 0
-    stop_type = normalize_type(infer_expr_type(stop, vars_for_line, facts) or "")
-    return not stop_type or _is_signed_integer_type(stop_type)
+    try:
+        expr = ast.parse(stop, mode="eval").body
+        if not isinstance(expr, ast.Name) or expr.id == loop_var:
+            return False
+        if not _is_unsigned_integer_type(vars_for_line.get(expr.id)):
+            return False
+        suite = ast.parse(f"if True:\n{body}")
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return not any(
+        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == expr.id
+        for node in ast.walk(suite)
+    )
 
 
 def _sentinel_break_for_loop(
