@@ -109,9 +109,10 @@ class SourceFacts:
             head = head.outer
 
     def vars_at_line(
-        self, line_number: int, inferred_loop_types: dict[int, str] | None = None
+        self, line_number: int, inferred_loop_types: dict[int, str] | None = None,
+        *, include_globals: bool = True,
     ) -> dict[str, str]:
-        variables = {**self.global_vars, **self.storage_vars}
+        variables = {**self.global_vars, **self.storage_vars} if include_globals else {}
         for binding in self._visible_bindings(line_number):
             typ = binding.type_name
             if typ is None and binding.loop_line is not None and inferred_loop_types:
