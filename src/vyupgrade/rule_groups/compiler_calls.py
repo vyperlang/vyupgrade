@@ -180,7 +180,9 @@ def integer_call_division_offsets(context: RuleContext) -> frozenset[int]:
     facts = context.compiler_facts
     evidence = facts.external_calls or {}
     divisions = evidence.get("integer_call_divisions")
-    if source is None or not divisions or facts.ast is None:
+    if source is None or facts.ast is None or not isinstance(divisions, list) or not divisions:
+        return frozenset()
+    if any(type(node_id) is not int for node_id in divisions):
         return frozenset()
     compiler_source = CompilerSource(source)
     if not compiler_source.matches_digest(evidence.get("source_sha256sum")):
