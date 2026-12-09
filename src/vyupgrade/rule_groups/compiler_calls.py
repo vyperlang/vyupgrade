@@ -10,7 +10,7 @@ from tokenize import NAME, TokenInfo
 from typing import Any
 
 from ..analysis import SourceFacts, parse_source_facts
-from ..ast_facts import CompilerSource, iter_nodes, node_span
+from ..ast_facts import CompilerSource, integer_call_division_offsets, iter_nodes, node_span
 from ..models import Fix
 from ..rule_registry import RuleContext
 from ..source import (
@@ -64,6 +64,7 @@ def _align(
     statements: set[tuple[str, str]],
     original_names: set[int],
     changed_bindings: set[str],
+    divisions: frozenset[int],
 ) -> tuple[dict[int, int], dict[int, int]] | None:
     """Match the entire function, including its signature, statement order and scopes."""
     old = original.functions.get(name)
@@ -78,6 +79,9 @@ def _align(
             return None
         if len(left) == len(right) and all(
             a.string == b.string
+            or (
+                a.string == "/" and b.string == "//" and original.offset(a.start) in divisions
+            )
             or (
                 a.type == b.type == NAME
                 and original.offset(a.start) in original_names
@@ -191,6 +195,7 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
     if not _same_import_bindings(original, current, context.prior_fixes):
         return None
     before = parse_source_facts(context.original_source)
+    divisions = integer_call_division_offsets(source.original, facts)
     module_body = module["body"]
     renames = _identifier_renames(context, module_body, before)
     aliases = dict(renames)
@@ -229,7 +234,8 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
         local = local_vars.get(name, {})
         safe_renames = {(a, b) for a, b in renames if a not in local and b not in local}
         aligned = _align(
-            original, current, name, safe_renames, statements, original_names, changed_bindings
+            original, current, name, safe_renames, statements, original_names, changed_bindings,
+            divisions,
         )
         if aligned is None:
             continue

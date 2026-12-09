@@ -15,6 +15,10 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vyper.compiler.phases import CompilerData
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
@@ -364,7 +368,8 @@ def _external_calls_0310(compiler_data):
         if isinstance(node.func, vy_ast.Attribute)
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
-    if not original:
+    divisions = _integer_call_divisions(compiler_data)
+    if not original and not divisions:
         return None
     calls = []
     member_calls = []
@@ -413,7 +418,33 @@ def _external_calls_0310(compiler_data):
                     else None,
                 }
             )
-    return {"source_sha256sum": source_sha256sum, "calls": calls, "member_calls": member_calls}
+    return {
+        "source_sha256sum": source_sha256sum,
+        "calls": calls,
+        "member_calls": member_calls,
+        "integer_call_divisions": divisions,
+    }
+
+
+def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
+    from vyper import ast as vy_ast
+    from vyper.semantics.types.primitives import IntegerT
+
+    original = {
+        node.node_id: node.src
+        for node in compiler_data.vyper_module.get_descendants(vy_ast.BinOp)
+        if isinstance(node.op, vy_ast.Div)
+        and (isinstance(node.left, vy_ast.Call) or isinstance(node.right, vy_ast.Call))
+    }
+    if not original:
+        return []
+    return [
+        node.node_id
+        for node in compiler_data.vyper_module_folded.get_descendants(vy_ast.BinOp)
+        if isinstance(node.op, vy_ast.Div)
+        and original.get(node.node_id) == node.src
+        and isinstance(node._metadata.get("type"), IntegerT)
+    ]
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

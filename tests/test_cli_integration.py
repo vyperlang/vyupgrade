@@ -35,6 +35,26 @@ def _tree_sha256(root: Path) -> str:
     return digest.hexdigest()
 
 
+def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> None:
+    path = tmp_path / "entry.vy"
+    path.write_text(
+        "# @version ^0.3.7\n"
+        "@external\n@pure\ndef quotient(a: int256, b: int256) -> int256:\n"
+        "    return ((abs(a))  # keep / in the comment\n"
+        "            / max(abs(b), 1))\n"
+        "@external\n@pure\ndef decimal_quotient(a: int256, b: int256) -> int256:\n"
+        "    return convert(convert(a, decimal) / convert(b, decimal), int256)\n"
+    )
+
+    assert main(
+        [str(path), "--write", "--format", "none", "--target-version", "0.5.0b1",
+         "--select", "VY001,VY050"]
+    ) == 0
+    result = path.read_text()
+    assert "((abs(a))  # keep / in the comment\n            // max(abs(b), 1))" in result
+    assert "convert(a, decimal) / convert(b, decimal)" in result
+
+
 def test_real_legacy_source_error_uses_original_project_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
