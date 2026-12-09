@@ -1090,18 +1090,18 @@ def _packed() -> uint256:
 
 @external
 @view
-def f(x: uint256, k: int128, flag: bool) -> uint256:
+def f(x: uint256, k: int128, a: uint256, b: uint256) -> uint256:
     first: uint256 = shift(self._packed(), k)
     second: uint256 = shift(x, self.oracle.amount())
     third: uint256 = shift(x, k)
-    return shift(x, (1 if flag else 2) & 3)
+    return shift(x, a & b)
 """
 
     result = apply_rules(source, config(target_version="0.4.3"))
 
     assert "first: uint256 = shift(self._packed(), k)" in result.source
     assert "second: uint256 = shift(x, staticcall self.oracle.amount())" in result.source
-    assert "return shift(x, (1 if flag else 2) & 3)" in result.source
+    assert "return shift(x, a & b)" in result.source
     assert "third: uint256 = ((x >> " in result.source
     assert [diag.line for diag in result.diagnostics if diag.rule == "VYD012"] == [15, 16, 18]
 

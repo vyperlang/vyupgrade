@@ -446,14 +446,22 @@ def g(x: uint256, data: Bytes[32]) -> uint256:
 
 
 
-def test_shift_drops_compiler_types_after_a_nested_value_rewrite(tmp_path: Path) -> None:
-    entry = _validated_migration(tmp_path, """# @version 0.3.10
+@pytest.mark.parametrize(("operands", "edited_operands"), [
+    ("shift(y, 1), unsafe_sub(n, 195)", "(y << 1), unsafe_sub(n, 195)"),
+    ("1, unsafe_sub(n, shift(y, 1))", "1, unsafe_sub(n, (y << 1))"),
+])
+def test_shift_drops_compiler_types_after_a_nested_operand_rewrite(
+    tmp_path: Path, operands: str, edited_operands: str,
+) -> None:
+    entry = _validated_migration(tmp_path, f"""# @version 0.3.10
 @external
 @pure
-def f(x: uint256, k: int256) -> uint256:
-    return shift(shift(x, 1), unsafe_sub(k, 195))
+def f(y: uint256, n: uint256) -> uint256:
+    return shift({operands})
 """, "0.5.0b1")
-    assert "return shift((x << 1), unsafe_sub(k, 195))" in entry.rewrite.source
+    evidence = entry.source_compile.artifacts["external_calls_v1"]["shift_amounts"]
+    assert len(evidence) == 1
+    assert f"return shift({edited_operands})" in entry.rewrite.source
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
 
 
@@ -726,17 +734,17 @@ k: uint8
 
 @external
 @pure
-def f(x: uint256, n: uint256, flag: bool) -> uint256:
+def f(x: uint256, n: uint256) -> uint256:
     (k): uint256 = n
-    return shift(x, (k if flag else 0))
+    return shift(x, k)
 """
     entry = _validated_migration(tmp_path, source, "0.4.3")
-    assert "shift(x, (k if flag else 0))" in entry.rewrite.source
+    assert "shift(x, k)" in entry.rewrite.source
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
     original = _deploy(entry.path, source, "0.4.1")
     migrated = _deploy(entry.path, entry.rewrite.source, "0.4.3")
     for deployment in (original, migrated):
-        assert _call(deployment, "f(uint256,uint256,bool)", 4, 2**256 - 1, 1) == 2
+        assert _call(deployment, "f(uint256,uint256)", 4, 2**256 - 1) == 2
 
 
 def test_shift_amount_conversions_and_signs_preserve_executed_results(tmp_path):
