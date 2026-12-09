@@ -698,6 +698,14 @@ def high_bit() -> bool:
     for i in range(2):
         nonzero = shift(1, convert(i * 255, int128)) > 0
     return nonzero
+
+@external
+@pure
+def exact_limit() -> uint256:
+    value: uint256 = 0
+    for i in range(2):
+        value += shift(1, convert(i * {2**127 - 1}, int128))
+    return value
 """
     path = tmp_path / "entry.vy"
     path.write_text(source)
@@ -716,17 +724,25 @@ def high_bit() -> bool:
     migrated = _deploy(path, entry.rewrite.source, "0.5.0b1")
     assert _call(original, "f()") == _call(migrated, "f()") == 0x01010101
     assert _call(original, "high_bit()") == _call(migrated, "high_bit()") == 1
+    assert _call(original, "exact_limit()") == _call(migrated, "exact_limit()") == 1
     expected_nested = 4 * sum(1 << (16 * i) for i in range(4))
     for deployment in (original, migrated):
         assert _call(deployment, "g(address)", int(deployment[2], 16)) == expected_nested
 
 
 @pytest.mark.parametrize(
-    ("factor", "comment"),
-    [(str(2**127), ""), ("SCALE", ""), ("8", " # Keep the checked conversion")],
+    ("bounds", "product", "comment"),
+    [
+        ("2", f"i * {2**127}", ""),
+        ("3", f"i * {2**126}", ""),
+        ("2", "i * SCALE", ""),
+        ("2", "i * 8", " # Keep the checked conversion"),
+        ("0, 4", "i * 8", ""),
+        ("2", "8 * i", ""),
+    ],
 )
 def test_legacy_shift_retains_unproven_or_commented_conversions(
-    tmp_path: Path, factor: str, comment: str,
+    tmp_path: Path, bounds: str, product: str, comment: str,
 ) -> None:
     source = f"""# @version 0.2.15
 
@@ -739,10 +755,10 @@ interface Token:
 @view
 def f(t: address) -> uint256:
     d: uint256 = 0
-    for i in range(2):
+    for i in range({bounds}):
         d += shift(
             Token(t).decimals(),{comment}
-            convert(i * {factor}, int128),
+            convert({product}, int128),
         )
     return d
 """
