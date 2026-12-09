@@ -137,6 +137,8 @@ by its span and supplies the shifted value's type and the fixed integer
 type of the amount. Both take precedence over source inference. The rewrite
 preserves the shifted value's signedness. Without matching compiler evidence,
 untyped values and unresolved amounts retain the review diagnostic.
+The rule carries whole folded integer values and named integer constants from
+the analyzed AST. Other integer folds within operands require manual review.
 Before VY111 starts, the call must match the current text and bindings,
 accounting for VY050 integer-division edits. The rule carries that match
 through VY110 bitwise edits outside the shift call. VY100 and VY101 run afterward
