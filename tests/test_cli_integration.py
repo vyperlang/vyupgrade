@@ -1025,6 +1025,8 @@ def __init__():
             ["layout"],
             id="unsupported-layout-format",
         ),
+        # These array lengths trigger rounding in the legacy compiler's
+        # slot calculation, so the reported slot for b overlaps a.
         pytest.param(
             """# @version 0.3.1
 
