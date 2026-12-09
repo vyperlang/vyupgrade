@@ -130,8 +130,8 @@ from its changed interior. Nested argument calls and calls on returned
 receivers get keywords and parentheses at their own boundaries. When a
 function cannot be matched, the current-source rules take over.
 
-VY111 reuses the function alignment when the current source alone does not
-resolve a runtime shift amount. The compiler evidence identifies the call
+VY111 reuses the function alignment to recover compiler types for runtime
+shifts. The compiler evidence identifies the call
 by its span and supplies the shifted value's type and the fixed integer
 type of the amount. The rewrite preserves the shifted value's signedness.
 Before VY111 starts, the call must match the current text and

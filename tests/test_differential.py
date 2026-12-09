@@ -248,6 +248,11 @@ def unsigned_value(n: uint256) -> bool:
 
 @external
 @pure
+def unsigned_value_by_name(n: uint256) -> bool:
+    return shift(1, n) > 0
+
+@external
+@pure
 def signed_value(x: int256, k: int256) -> int256:
     return shift(x, unsafe_sub(k, 1))
 """
@@ -257,6 +262,7 @@ def signed_value(x: int256, k: int256) -> int256:
     migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
     for deployment in (original, migrated):
         assert _call(deployment, "unsigned_value(uint256)", 256) == 1
+        assert _call(deployment, "unsigned_value_by_name(uint256)", 255) == 1
         assert _call(deployment, "signed_value(int256,int256)", -8, 0) == -4
 
 

@@ -375,7 +375,7 @@ def _external_calls_0310(compiler_data):
         for node in original_calls
         if isinstance(node.func, vy_ast.Name)
         and node.func.id == "shift"
-        and not isinstance(node.args[1], (vy_ast.Name, vy_ast.Int))
+        and not isinstance(node.args[1], vy_ast.Int)
     }
     if not original and not original_shifts:
         return None
