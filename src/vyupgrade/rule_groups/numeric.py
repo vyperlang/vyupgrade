@@ -487,7 +487,7 @@ def _replace_shift_builtin(
                 constant_shift_replacement(value, amount)
                 if amount is not None else runtime_shift_replacement(
                     value, shift_by, facts.vars_at_line(line_number(current, match.start())), facts,
-                    constant_values, compiler_amount_type=compiler_types.at(match.start()),
+                    constant_values, compiler_types=compiler_types.at(match.start()),
                 )
             )
             if replacement is None:

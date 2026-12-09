@@ -20,6 +20,7 @@ _PURE_BUILTINS = frozenset(
     {
         "abs",
         "convert",
+        "empty",
         "len",
         "max",
         "max_value",
@@ -44,7 +45,7 @@ def constant_shift_replacement(value: str, amount: int) -> str:
 def runtime_shift_replacement(
     value: str, amount: str, vars_for_line: dict[str, str], facts: SourceFacts,
     constant_values: dict[str, int] | None = None,
-    *, compiler_amount_type: str | None = None,
+    *, compiler_types: ShiftTypes | None = None,
 ) -> str | None:
     """Return ``<<``/``>>`` source equal to ``shift(value, amount)``, or None.
 
@@ -58,9 +59,12 @@ def runtime_shift_replacement(
     if not (_pure(value) and _pure(amount)):
         return None
     amount_type = integer_expression_type(amount, vars_for_line, facts, constant_values)
-    amount_type = amount_type or compiler_amount_type
+    if compiler_types is not None:
+        amount_type = amount_type or compiler_types.amount
     amount = _inline_integer_constants(amount, constant_values or {})
     shifted, distance = operator_operand(value), operator_operand(amount)
+    if compiler_types is not None:
+        shifted = f"({shifted} + empty({compiler_types.value}))"
     if is_signed_integer_type(amount_type):
         magnitude = f"unsafe_sub(0, convert(convert({amount}, bytes32), uint256))"
         return (
@@ -78,18 +82,24 @@ def runtime_shift_replacement(
 
 
 @dataclass(frozen=True)
+class ShiftTypes:
+    amount: str
+    value: str
+
+
+@dataclass(frozen=True)
 class _AmountSite:
     span: SourceSpan
-    integer_type: str
+    types: ShiftTypes
 
 
 @dataclass
 class ShiftAmountTypes:
     _sites: dict[int, _AmountSite]
 
-    def at(self, call_start: int) -> str | None:
+    def at(self, call_start: int) -> ShiftTypes | None:
         site = self._sites.get(call_start)
-        return site.integer_type if site is not None else None
+        return site.types if site is not None else None
 
     def apply_edits(self, edits: list[TextEdit]) -> None:
         sites = {}
@@ -122,10 +132,6 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
         or not types
         or facts.ast is None
         or context.original_source is None
-        or not all(
-            isinstance(src, str) and isinstance(kind, str) and INT_TYPE_RE.fullmatch(kind)
-            for src, kind in types.items()
-        )
     ):
         return ShiftAmountTypes({})
     original = CompilerSource(context.original_source)
@@ -138,12 +144,22 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
         span = original.span(call.node, source_id=module_span.source_id)
         if span is None or len(call.args) != 2 or call.node["src"] not in types:
             continue
+        row = types[call.node["src"]]
+        if not isinstance(row, dict):
+            continue
+        amount_type, value_type = row.get("amount"), row.get("value")
+        if (
+            not isinstance(amount_type, str)
+            or INT_TYPE_RE.fullmatch(amount_type) is None
+            or value_type not in ("int256", "uint256")
+        ):
+            continue
         amount = original.span(call.args[1], source_id=module_span.source_id)
         if (
             amount is not None
             and span.start < amount.start < amount.end < span.end
         ):
-            spans[span] = _AmountSite(amount, types[call.node["src"]])
+            spans[span] = _AmountSite(amount, ShiftTypes(amount_type, value_type))
     starts = unchanged_call_starts(context, original, module, module_span.source_id, list(spans))
     sites = {}
     for call, site in spans.items():

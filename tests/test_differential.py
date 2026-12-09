@@ -238,6 +238,28 @@ def f(x: uint256, k: int256) -> uint256:
         assert _call(original, signature, x, k) == _call(migrated, signature, x, k)
 
 
+def test_shift_preserves_compiler_typed_value_signedness(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+
+@external
+@pure
+def unsigned_value(n: uint256) -> bool:
+    return shift(1, unsafe_sub(n, 1)) > 0
+
+@external
+@pure
+def signed_value(x: int256, k: int256) -> int256:
+    return shift(x, unsafe_sub(k, 1))
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for deployment in (original, migrated):
+        assert _call(deployment, "unsigned_value(uint256)", 256) == 1
+        assert _call(deployment, "signed_value(int256,int256)", -8, 0) == -4
+
+
 def test_shift_keeps_a_side_effecting_compiler_typed_amount(tmp_path: Path) -> None:
     entry = _validated_migration(tmp_path, """# @version 0.3.10
 count: int256
