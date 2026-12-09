@@ -1230,9 +1230,10 @@ def _interface_body_ellipsis(
     offsets = rule_context.line_offsets
     in_function = False
     for statement in logical_statement_tokens(source):
+        first = statement[0]
         body = statement
-        if statement[0].start[1] == 0:
-            in_function = statement[0].string == "def"
+        if first.start[1] == 0:
+            in_function = first.string == "def"
             if not in_function:
                 continue
             body_start = next(
@@ -1241,10 +1242,12 @@ def _interface_body_ellipsis(
                     for index in range(1, len(statement))
                     if statement[index - 1].string == ":" and statement[index].string == "return"
                 ),
-                len(statement),
+                None,
             )
+            if body_start is None:
+                continue
             body = statement[body_start:]
-        if not in_function or not body or body[0].string != "return":
+        elif not in_function or first.string != "return":
             continue
 
         value = [token.string for token in body[1:]]
