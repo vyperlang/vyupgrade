@@ -17,7 +17,7 @@ from ..rule_helpers import (
     line_match_starts_outside_string as _line_match_starts_outside_string,
     operator_operand,
 )
-from ..rule_registry import Rule, RuleContext, crossing
+from ..rule_registry import Rule, RuleContext, RuleEdits, crossing
 from ..source import (
     TextEdit,
     apply_edits,
@@ -35,19 +35,17 @@ from .numeric_types import (
 )
 
 
-def _compiler_integer_division(
-    context: RuleContext,
-) -> tuple[str, list[Fix], list[Diagnostic]]:
+def plan_integer_call_divisions(context: RuleContext) -> RuleEdits:
     source = context.source
-    if source != context.original_source:
-        return source, [], []
+    if not context.is_enabled("VY050") or source != context.original_source:
+        return RuleEdits()
     offsets = sorted(integer_call_division_offsets(context))
     edits = [TextEdit(offset, offset + 1, "//") for offset in offsets]
     fixes = [
         Fix("VY050", line_number(source, offset), "changed integer division to //", "/", "//")
         for offset in offsets
     ]
-    return apply_edits(source, edits), fixes, []
+    return RuleEdits(edits, fixes)
 
 
 def _integer_division(
@@ -688,15 +686,6 @@ def _expression_has_narrow_unsigned_integer(expr: str, vars_for_line: dict[str, 
         if match is not None and int(match.group(1)) < 256:
             return True
     return False
-
-
-COMPILER_INTEGER_DIVISION_RULES = (
-    Rule(
-        "compiler_integer_division",
-        runner=_compiler_integer_division,
-        changes=(crossing("VY050", (0, 4, 0)),),
-    ),
-)
 
 
 INTEGER_DIVISION_RULES = (
