@@ -133,7 +133,9 @@ function cannot be matched, the current-source rules take over.
 VY111 reuses the function alignment to recover compiler types for runtime
 shifts. The compiler evidence identifies the call
 by its span and supplies the shifted value's type and the fixed integer
-type of the amount. The rewrite preserves the shifted value's signedness.
+type of the amount. Both take precedence over source inference. The rewrite
+preserves the shifted value's signedness. Without matching compiler evidence,
+untyped values and unresolved amounts retain the review diagnostic.
 Before VY111 starts, the call must match the current text and
 bindings. A nested shift rewrite can carry the outer call’s type forward
 when the amount is unchanged. The rewrite checks both operands for side

@@ -168,8 +168,8 @@ modern Python interpreter.
   shifted value, so `VYD012` flags runtime shifts whose operands make calls other
   than pure builtins such as `convert`. Managed Vyper 0.3.10 compilation also
   supplies types for runtime expressions such as `unsafe_sub(k, 195)` when the
-  call and its bindings can be matched to the original source. Amounts without
-  a resolved integer type still get `VYD012`. The rewrite retains checked conversions and
+  call and its bindings can be matched to the original source. Unresolved operand
+  types still get `VYD012`. The rewrite retains checked conversions and
   arithmetic in the amount; it does not infer a runtime sign from an assignment
   beginning with a minus. Integer constants in runtime amounts are emitted as
   values to preserve legacy constant coercion. Constant amounts also dispatch on their signed word,

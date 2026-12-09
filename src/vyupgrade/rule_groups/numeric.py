@@ -496,7 +496,7 @@ def _replace_shift_builtin(
                         Diagnostic(
                             "VYD012",
                             line_number(current, match.start()),
-                            "shift() with side-effecting operands or an untyped amount needs"
+                            "shift() with side-effecting or untyped operands needs"
                             " manual << or >> review",
                         )
                     )
