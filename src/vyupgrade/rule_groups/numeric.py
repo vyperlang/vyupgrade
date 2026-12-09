@@ -29,6 +29,7 @@ from ..source import (
     span_is_code,
 )
 from .numeric_shift import (
+    ShiftAmountTypes,
     compiler_shift_amount_types,
     constant_shift_replacement,
     runtime_shift_replacement,
@@ -192,6 +193,10 @@ def _bitwise(
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
     current = source
+    rewrite_shifts = rule_context.any_enabled({"VY111", "VYD012"})
+    compiler_types = (
+        compiler_shift_amount_types(rule_context) if rewrite_shifts else ShiftAmountTypes({})
+    )
     if rule_context.is_enabled("VY110"):
         for name, operator, unary in [
             ("bitwise_and", "&", False),
@@ -200,13 +205,15 @@ def _bitwise(
             ("bitwise_not", "~", True),
         ]:
             while True:
-                current, new_fixes = _replace_builtin_call(current, name, operator, unary, "VY110")
-                if not new_fixes:
+                edits, new_fixes = _replace_builtin_call(current, name, operator, unary, "VY110")
+                if not edits:
                     break
+                current = apply_edits(current, edits)
+                compiler_types.apply_edits(edits, drop_on_call_overlap=True)
                 fixes.extend(new_fixes)
-    if rule_context.any_enabled({"VY111", "VYD012"}):
+    if rewrite_shifts:
         current_context = rule_context.with_source(current)
-        current, new_fixes, new_diagnostics = _replace_shift_builtin(current_context)
+        current, new_fixes, new_diagnostics = _replace_shift_builtin(current_context, compiler_types)
         fixes.extend(new_fixes)
         diagnostics.extend(new_diagnostics)
     return current, fixes, diagnostics
@@ -410,7 +417,7 @@ def _multiline_integer_division_assignment_context(
 
 def _replace_builtin_call(
     source: str, name: str, operator: str, unary: bool, rule: str
-) -> tuple[str, list[Fix]]:
+) -> tuple[list[TextEdit], list[Fix]]:
     mask = code_mask(source)
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
@@ -439,18 +446,16 @@ def _replace_builtin_call(
                 replacement,
             )
         )
-    selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
-    return apply_edits(source, selected_edits), selected_fixes
+    return _innermost_non_overlapping(edits, fixes)
 
 
 def _replace_shift_builtin(
-    rule_context: RuleContext,
+    rule_context: RuleContext, compiler_types: ShiftAmountTypes,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     current = rule_context.source
     if "shift" not in current:
         return current, [], []
     all_fixes: list[Fix] = []
-    compiler_types = compiler_shift_amount_types(rule_context)
     while True:
         current_context = rule_context.with_source(current)
         mask = current_context.code_mask

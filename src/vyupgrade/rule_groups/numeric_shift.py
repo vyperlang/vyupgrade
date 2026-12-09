@@ -9,7 +9,7 @@ from ..analysis import INT_TYPE_RE, SourceFacts, infer_expr_type, is_integer_typ
 from ..ast_facts import CompilerSource, SourceSpan, calls, node_span, root_ast
 from ..rule_helpers import operator_operand
 from ..rule_registry import RuleContext
-from ..source import TextEdit, apply_edits
+from ..source import TextEdit, apply_edits, line_offsets
 from .compiler_calls import aligned_call_arguments
 from .numeric_types import is_signed_integer_type, is_unsigned_integer_type
 
@@ -65,6 +65,7 @@ def runtime_shift_replacement(
         amount_type = _integer_expression_type(amount_expr, vars_for_line, facts, constants)
     else:
         amount_type = compiler_types.amount
+        value = _inline_integer_constants(value, value_expr, constants)
     amount = _inline_integer_constants(amount, amount_expr, constants)
     shifted, distance = operator_operand(value), operator_operand(amount)
     if compiler_types is not None:
@@ -105,14 +106,15 @@ class ShiftAmountTypes:
         site = self._sites.get(call_start)
         return site.types if site is not None else None
 
-    def apply_edits(self, edits: list[TextEdit]) -> None:
+    def apply_edits(self, edits: list[TextEdit], *, drop_on_call_overlap: bool = False) -> None:
         sites = {}
         for call_start, site in self._sites.items():
             call_offset = amount_offset = 0
+            span_start = call_start if drop_on_call_overlap else site.span.start
             for edit in edits:
                 if (
                     edit.start <= call_start < edit.end
-                    or (edit.start < site.span.end and site.span.start < edit.end)
+                    or (edit.start < site.span.end and span_start < edit.end)
                 ):
                     break
                 delta = len(edit.replacement) - (edit.end - edit.start)
@@ -176,16 +178,18 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
 
 def _inline_integer_constants(expr: str, tree: ast.expr, constants: dict[str, int]) -> str:
     """Preserve legacy constant coercion without removing checked casts or arithmetic."""
-    lines = expr.splitlines(keepends=True)
+    offsets = [*line_offsets(expr), len(expr)]
     edits: list[TextEdit] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Name) or node.id not in constants:
             continue
-        prefix = lines[node.lineno - 1].encode("utf-8")[:node.col_offset].decode("utf-8")
-        start = sum(map(len, lines[:node.lineno - 1])) + len(prefix)
+        line_start = offsets[node.lineno - 1]
+        line = expr[line_start : offsets[node.lineno]].encode("utf-8")
+        start = line_start + len(line[:node.col_offset].decode("utf-8"))
+        end = line_start + len(line[:node.end_col_offset].decode("utf-8"))
         value = constants[node.id]
         replacement = f"({value})" if value < 0 else str(value)
-        edits.append(TextEdit(start, start + len(node.id), replacement))
+        edits.append(TextEdit(start, end, replacement))
     return apply_edits(expr, edits)
 
 

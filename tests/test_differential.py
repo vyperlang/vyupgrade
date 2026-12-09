@@ -238,6 +238,78 @@ def f(x: uint256, k: int256) -> uint256:
         assert _call(original, signature, x, k) == _call(migrated, signature, x, k)
 
 
+def test_shift_preserves_non_integer_constants_in_typed_amount(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+
+B: constant(bytes1) = 0x01
+
+@external
+@pure
+def f(x: uint256, k: int256, b: bytes1) -> uint256:
+    return shift(x, k if b == B else 0)
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for b in (1, 2):
+        calldata = 0xF0, -4, b << 248
+        signature = "f(uint256,int256,bytes1)"
+        assert _call(original, signature, *calldata) == _call(migrated, signature, *calldata)
+
+
+@pytest.mark.parametrize("declaration", ["(C): constant(uint256) = 2", "C: constant (uint256) = 2"])
+def test_shift_inlines_integer_constant_declarations(tmp_path: Path, declaration: str) -> None:
+    entry = _validated_migration(tmp_path, f"""# @version 0.3.10
+
+{declaration}
+
+@external
+@pure
+def f(x: uint256) -> uint256:
+    return shift(x, C)
+""", "0.5.0b1")
+    assert "return (x << 2)" in entry.rewrite.source
+
+
+def test_shift_inlines_normalized_identifier_using_its_source_span(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+
+ff: constant(int256) = 2
+
+@external
+@pure
+def f(x: uint256, k: int256) -> uint256:
+    return shift(x, unsafe_sub(k, ﬀ))
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for k in (0, 2, 4):
+        assert _call(original, "f(uint256,int256)", 240, k) == _call(
+            migrated, "f(uint256,int256)", 240, k
+        )
+
+
+def test_shift_preserves_form_feed_in_compiler_typed_amount(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+
+C: constant(int256) = -2
+
+@external
+@pure
+def f(x: uint256, k: int256) -> uint256:
+    return shift(x, unsafe_add(k, 0 if len("a\fb") == 3 else C))
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    signature = "f(uint256,int256)"
+    assert _call(original, signature, 0xF0, 0) == _call(migrated, signature, 0xF0, 0) == 0xF0
+
+
 def test_shift_preserves_compiler_typed_value_signedness(tmp_path: Path) -> None:
     source = """# @version 0.3.10
 
@@ -343,25 +415,34 @@ def f(x: uint256, flag: bool, k: int256) -> uint256:
 
 
 def test_shift_uses_compiler_types_after_other_rewrites(tmp_path: Path) -> None:
-    entry = _validated_migration(tmp_path, """# @version 0.3.10
+    source = """# @version 0.3.10
 from vyper.interfaces import ERC20
 
 @external
 @pure
 def f(x: uint256, k: int256, token: ERC20) -> uint256:
     y: uint256 = x / 2
-    return shift(shift(y, k), unsafe_sub(k / 2, 195))
+    return shift(shift(y, 1), unsafe_sub(k / 2, 195))
 
 @external
 @pure
 def g(x: uint256, data: Bytes[32]) -> uint256:
     return shift(x, unsafe_sub(len(data), 1))
-""", "0.5.0b1")
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
     assert "from ethereum.ercs import IERC20" in entry.rewrite.source
     assert "token: IERC20" in entry.rewrite.source
     assert "x // 2" in entry.rewrite.source
     assert "unsafe_sub(k // 2, 195)" in entry.rewrite.source
     assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for k, half in ((-5, -2), (1, 0), (388, 194), (392, 196)):
+        expected = _legacy_shift(2**255, half - 195)
+        assert [
+            _outcome(d, "f(uint256,int256,address)", 2**255, k, 0)
+            for d in (original, migrated)
+        ] == [expected, expected]
 
 
 def test_shift_rewrites_a_bitwise_value_proven_by_its_operands(tmp_path: Path) -> None:
@@ -379,6 +460,69 @@ def f(x: uint256, k: int256) -> uint256:
         assert _call(original, "f(uint256,int256)", 240, k) == _call(
             migrated, "f(uint256,int256)", 240, k
         )
+
+
+def test_shift_carries_compiler_types_only_through_unrelated_bitwise_edits(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+
+@external
+@pure
+def f(x: uint256, n: uint256, use_bitwise: bool) -> bool:
+    y: uint256 = bitwise_and(x, x)
+    if use_bitwise:
+        return shift(bitwise_and(y, y), unsafe_sub(n, 1)) > 0
+    return shift(1, unsafe_sub(n, 1)) > 0
+
+@external
+@pure
+def folded() -> uint256:
+    return shift(bitwise_and(3, 1), 2)
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    retained = "shift((y & y), unsafe_sub(n, 1))"
+    assert entry.rewrite.source.count("shift(") == 1
+    assert retained in entry.rewrite.source
+    assert sum(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics) == 1
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for deployment in (original, migrated):
+        assert _call(deployment, "f(uint256,uint256,bool)", 1, 256, 0) == 1
+        assert _call(deployment, "f(uint256,uint256,bool)", 1, 256, 1) == 1
+        assert _call(deployment, "folded()") == 4
+
+    entry.path.write_text(source)
+    for select, ignore in (
+        (frozenset({"VYD012"}), frozenset()),
+        (frozenset(), frozenset({"VY110"})),
+    ):
+        config = Config(paths=(entry.path,), target_version="0.5.0b1", select=select, ignore=ignore)
+        request = engine.bounded_migration_request(entry.path, source, config)
+        rewrite = engine.prepare_migrations([request], config).files[0].rewrite
+        assert sum(diag.rule == "VYD012" for diag in rewrite.diagnostics) == 1
+        assert "shift(bitwise_and(y, y), unsafe_sub(n, 1))" in rewrite.source
+        assert not any(fix.rule == "VY110" for fix in rewrite.fixes)
+        if select:
+            assert rewrite.source == source
+        else:
+            assert "shift(1, unsafe_sub(n, 1))" not in rewrite.source
+
+
+def test_shift_preserves_compiler_coercion_of_folded_value(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+C: constant(int256) = 1
+
+@external
+@pure
+def f(n: uint256) -> uint256:
+    return shift(C + 1, unsafe_sub(n, 1))
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for n in (0, 1, 2, 255, 256):
+        expected = _legacy_shift(2, n - 1)
+        assert [_outcome(d, "f(uint256)", n) for d in (original, migrated)] == [expected, expected]
 
 
 def test_shift_amount_conversions_and_signs_preserve_executed_results(tmp_path):
