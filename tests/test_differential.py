@@ -245,9 +245,17 @@ def zero_distance() -> bool:
     assert _call(original, "zero_distance()") == _call(migrated, "zero_distance()") == 1
 
 
-@pytest.mark.parametrize("version", ["0.3.7", "0.3.8", "0.3.9", "0.3.10"])
-def test_shift_projects_compiler_types_after_integer_division(tmp_path: Path, version: str) -> None:
-    source = f"""# @version {version}
+@pytest.mark.parametrize(("pragma", "version"), [
+    ("0.3.7", "0.3.7"),
+    ("0.3.8", "0.3.8"),
+    ("0.3.9", "0.3.9"),
+    ("0.3.10", "0.3.10"),
+    (">=0.3.7", "0.3.7"),
+])
+def test_shift_projects_compiler_types_after_integer_division(
+    tmp_path: Path, pragma: str, version: str,
+) -> None:
+    source = f"""# @version {pragma}
 
 @external
 @pure
@@ -255,6 +263,7 @@ def f(x: uint256, n: int256, k: int256) -> uint256:
     return shift(shift(x / 2 / 3, n), unsafe_sub(k / 2, 195))
 """
     entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert entry.source_compiler == version
     assert "shift(" not in entry.rewrite.source
     original = _deploy(entry.path, source, version)
     migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
