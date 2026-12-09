@@ -198,6 +198,11 @@ def _integer_expression_type(
         return _integer_expression_type(expr.operand, vars_for_line, facts, constants)
     if isinstance(expr, ast.IfExp):
         operands = (expr.body, expr.orelse)
+    elif (
+        isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+        and expr.func.id in {"min", "max"}
+    ):
+        operands = expr.args
     elif isinstance(expr, ast.BinOp):
         if isinstance(expr.op, (ast.LShift, ast.RShift)):
             return _integer_expression_type(expr.left, vars_for_line, facts, constants)

@@ -266,28 +266,37 @@ def signed_value(x: int256, k: int256) -> int256:
         assert _call(deployment, "signed_value(int256,int256)", -8, 0) == -4
 
 
-def test_shift_requires_a_known_runtime_value_type(tmp_path: Path) -> None:
-    source = """# @version 0.3.10
+@pytest.mark.parametrize("value", ["1", "max(1, 2)"])
+def test_shift_requires_a_known_runtime_value_type(tmp_path: Path, value: str) -> None:
+    source = f"""# @version 0.3.10
 
 @external
 @pure
 def f(n: uint256) -> bool:
-    return shift(1, n) > 0
+    return shift({value}, n) > 0
 """
     config = Config(paths=(tmp_path,), target_version="0.5.0b1")
     rewritten = apply_rules(source, config)
-    assert "shift(1, n)" in rewritten.source
+    assert f"shift({value}, n)" in rewritten.source
     assert any(diag.rule == "VYD012" for diag in rewritten.diagnostics)
 
 
-def test_shift_prefers_the_compiler_type_of_the_whole_amount(tmp_path: Path) -> None:
-    source = """# @version 0.3.10
+@pytest.mark.parametrize("compiler_only", [False, True])
+def test_shift_types_the_whole_amount(tmp_path: Path, compiler_only: bool) -> None:
+    expression = "convert(k, int256) << convert(n, uint256)"
+    if compiler_only:
+        expression = f"unsafe_sub({expression}, 0)"
+    source = f"""# @version 0.3.10
 
 @external
 @pure
 def f(x: uint256, k: int128, n: uint8) -> uint256:
-    return shift(x, convert(k, int256) << convert(n, uint256))
+    return shift(x, min({expression}, 1))
 """
+    config = Config(paths=(tmp_path,), target_version="0.5.0b1")
+    rewritten = apply_rules(source, config)
+    assert ("shift(" in rewritten.source) == compiler_only
+    assert any(diag.rule == "VYD012" for diag in rewritten.diagnostics) == compiler_only
     entry = _validated_migration(tmp_path, source, "0.5.0b1")
     assert "shift(" not in entry.rewrite.source
     original = _deploy(entry.path, source, "0.3.10")
