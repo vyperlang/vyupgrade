@@ -1681,7 +1681,10 @@ requires-python = ">=3.11"
     lock_command = [find_uv_bin(), "lock", "--project", str(tmp_path)]
     manifest.write_text(project + 'dependencies = ["vyper==0.4.0", "snekmate==0.1.0"]\n')
     subprocess.run(lock_command, check=True, capture_output=True, text=True)
-    manifest.write_text(project + 'dependencies = ["vyper>=0.4.0,<0.5", "snekmate>=0.1.0,<=0.1.2"]\n')
+    current_manifest = (
+        project + 'dependencies = ["vyper>=0.4.0,<0.5", "snekmate>=0.1.0,<=0.1.2"]\n'
+    )
+    manifest.write_text(current_manifest)
     subprocess.run(lock_command, check=True, capture_output=True, text=True)
     lockfile = tmp_path / "uv.lock"
     legacy_lock = lockfile.read_bytes().replace(
@@ -1689,9 +1692,7 @@ requires-python = ">=3.11"
     )
     lockfile.write_bytes(legacy_lock)
     if stale:
-        manifest.write_text(
-            manifest.read_text().replace("vyper>=0.4.0,<0.5", "vyper==0.4.3")
-        )
+        manifest.write_text(current_manifest.replace("vyper>=0.4.0,<0.5", "vyper==0.4.3"))
     contract = tmp_path / "contract.vy"
     contract.write_text("# pragma version ~=0.4\nvalue: public(uint256)\n")
 
