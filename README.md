@@ -62,9 +62,10 @@ selection never inspects source syntax.
 
 For a file without a version pragma or an explicit source version,
 `[tool.poetry.dependencies]` can supply the source compiler when the project
-has no Vyper requirement in its uv-readable dependency tables. Exact Poetry
-pins select that compiler. Ranges select the newest known match, preferring
-final releases unless the range asks for a prerelease.
+has no Vyper requirement in its uv-readable dependency tables. Exact pins
+select that compiler. Ranges support PEP 440, caret and tilde constraints
+combined with commas. They select the newest known match, preferring final
+releases unless the range asks for a prerelease.
 
 ### How it validates
 

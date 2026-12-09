@@ -2,6 +2,8 @@
 
 ## 0.11.0 - 2026-11-18
 
+- Use the Poetry Vyper requirement to choose the source compiler for files
+  without a pragma when no source version or compiler is supplied.
 - JSON report schema `7` moves declared sources and resolved packages into
   top-level `source_sets` and `package_sets` tables keyed by digest. Consumers
   now resolve the inventory references in each attestation through those

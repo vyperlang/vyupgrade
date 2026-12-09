@@ -2358,13 +2358,17 @@ value: public(uint256)
     ("dependency", "expected", "config_version", "args"),
     [
         ('Vyper = "0.3.10"', "0.3.10", "", ()),
-        ('vyper = {version = "^0.3.8"}', "0.3.10", "", ()),
+        ('vyper = {version = "^0.3.8, !=0.3.10"}', "0.3.9", "", ()),
+        ('vyper = "~0.3.8, !=0.3.10"', "0.3.9", "", ()),
         ('vyper = ">=0.3.8"', "0.4.3", "", ()),
-        ('vyper = "0.4.1b4"', "0.4.1b4", "", ()),
+        ('vyper = ">=0.4.0, ==0.4.1b4"', "0.4.1b4", "", ()),
         ('vyper = "0.3.10"', "0.3.9", 'source-version = "0.3.9"\n', ()),
         ('vyper = "0.3.10"', "0.3.9", "", ("--source-version", ">=0.3.9,<0.5")),
     ],
-    ids=["mixed-case", "caret", "open-range", "exact-beta", "config-pin", "cli-range-floor"],
+    ids=[
+        "mixed-case", "caret-with-exclusion", "tilde-with-exclusion", "open-range",
+        "exact-beta", "config-pin", "cli-range-floor",
+    ],
 )
 def test_real_poetry_compiler_validates_source_without_pragma(
     tmp_path: Path,

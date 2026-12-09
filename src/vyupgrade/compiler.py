@@ -3253,7 +3253,8 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | None:
     if _project_has_vyper_requirement(pyproject):
         return None
     try:
-        specifiers = _poetry_version_specifiers(spec.strip())
+        clauses = (_poetry_version_clause(clause) for clause in spec.split(","))
+        specifiers = SpecifierSet(",".join(clauses))
         version = _poetry_version(specifiers)
     except (InvalidVersion, InvalidSpecifier):
         return None
@@ -3265,17 +3266,19 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | None:
 
 
 def _poetry_version(specifiers: SpecifierSet) -> Version | None:
-    if len(specifiers) == 1:
-        clause = next(iter(specifiers))
+    for clause in specifiers:
         if clause.operator == "==" and not clause.version.endswith(".*"):
-            return Version(clause.version)
+            version = Version(clause.version)
+            if specifiers.contains(version, prereleases=True):
+                return version
     matches = tuple(specifiers.filter(KNOWN_VERSIONS, prereleases=True))
     if not specifiers.prereleases:
         matches = tuple(version for version in matches if not version.is_prerelease) or matches
     return max(matches, default=None)
 
 
-def _poetry_version_specifiers(spec: str) -> SpecifierSet:
+def _poetry_version_clause(clause: str) -> str:
+    spec = clause.strip()
     if spec.startswith("^") or (spec.startswith("~") and not spec.startswith("~=")):
         lower = Version(spec[1:].strip())
         release = lower.release
@@ -3284,12 +3287,12 @@ def _poetry_version_specifiers(spec: str) -> SpecifierSet:
         else:
             index = min(1, len(release) - 1)
         upper = ".".join(map(str, (*release[:index], release[index] + 1)))
-        return SpecifierSet(f">={lower},<{upper}")
+        return f">={lower},<{upper}"
     if spec.startswith("=") and not spec.startswith("=="):
         spec = f"={spec}"
     elif spec[:1].isdigit() or spec.startswith(("v", "V")):
         spec = f"=={spec}"
-    return SpecifierSet(spec)
+    return spec
 
 
 def _project_dependency_selection(
