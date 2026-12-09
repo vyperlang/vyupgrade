@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import ast
+
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -830,7 +834,30 @@ PRECISION_MUL: constant(uint256[2]) = [convert(1, uint256), convert(10 ** 6, uin
     result = apply_rules(source, config())
 
     assert "ZERO: constant(uint256) = 0" in result.source
-    assert "PRECISION_MUL: constant(uint256[2]) = [1, 10 ** 6]" in result.source
+    assert "PRECISION_MUL: constant(uint256[2]) = [1, (10 ** 6)]" in result.source
+
+
+@pytest.mark.parametrize(
+    ("initializer", "expected"),
+    [
+        ("convert(2 + 3, uint256) * 4", "(2 + 3) * 4"),
+        ("BASE - convert(2 + 3, uint256)", "BASE - (2 + 3)"),
+        ("convert(2 * 3, uint256) * 4", "2 * 3 * 4"),
+    ],
+    ids=["addition-before-multiplication", "right-hand-subtraction", "multiplication-control"],
+)
+def test_redundant_convert_preserves_constant_grouping(
+    config, initializer: str, expected: str
+) -> None:
+    source = f"""# @version 0.3.10
+BASE: constant(uint256) = 100
+VALUE: constant(uint256) = {initializer}
+"""
+
+    result = apply_rules(source, config())
+
+    rewritten_lines = ast.unparse(ast.parse(result.source)).splitlines()
+    assert f"VALUE: constant(uint256) = {expected}" in rewritten_lines
 
 
 def test_multiline_integer_division(config) -> None:

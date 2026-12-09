@@ -575,14 +575,15 @@ def _redundant_integer_convert(
             and _integerish_expression(expr, vars_for_line)
             and not _expression_has_signed_integer(expr, vars_for_line)
         ):
-            edits.append(TextEdit(match.start(), close + 1, expr))
+            replacement = operator_operand(expr)
+            edits.append(TextEdit(match.start(), close + 1, replacement))
             fixes.append(
                 Fix(
                     "VY051",
                     line_number(source, match.start()),
                     "removed convert from constant initializer",
                     source[match.start() : close + 1],
-                    expr,
+                    replacement,
                 )
             )
             continue
