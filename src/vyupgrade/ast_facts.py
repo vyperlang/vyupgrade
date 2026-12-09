@@ -7,9 +7,6 @@ from hashlib import sha256
 import re
 from typing import Any
 
-from .models import CompilerFacts
-from .source import code_mask
-
 
 @dataclass(frozen=True)
 class SourceSpan:
@@ -158,38 +155,6 @@ def source_segment(source: str, span: SourceSpan | None) -> str | None:
     if span is None:
         return None
     return source[span.start : span.end]
-
-
-def integer_call_division_offsets(source: str, facts: CompilerFacts) -> frozenset[int]:
-    evidence = facts.external_calls or {}
-    divisions = evidence.get("integer_call_divisions")
-    if not divisions or facts.ast is None:
-        return frozenset()
-    compiler_source = CompilerSource(source)
-    if not compiler_source.matches_digest(evidence.get("source_sha256sum")):
-        return frozenset()
-    module = root_ast(facts.ast)
-    module_span = node_span(module)
-    if module_span is None:
-        return frozenset()
-
-    candidates = set(divisions)
-    mask = code_mask(source)
-    offsets: set[int] = set()
-    for node in iter_nodes(module, "BinOp"):
-        if node["node_id"] not in candidates:
-            continue
-        left = compiler_source.span(node["left"], source_id=module_span.source_id)
-        right = compiler_source.span(node["right"], source_id=module_span.source_id)
-        if left is None or right is None:
-            continue
-        operators = [
-            offset for offset in range(left.end, right.start)
-            if source[offset] == "/" and mask[offset]
-        ]
-        if len(operators) == 1:
-            offsets.add(operators[0])
-    return frozenset(offsets)
 
 
 def integer_constants(output: dict[str, Any]) -> dict[str, int]:

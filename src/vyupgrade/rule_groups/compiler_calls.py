@@ -10,12 +10,13 @@ from tokenize import NAME, TokenInfo
 from typing import Any
 
 from ..analysis import SourceFacts, parse_source_facts
-from ..ast_facts import CompilerSource, integer_call_division_offsets, iter_nodes, node_span
+from ..ast_facts import CompilerSource, iter_nodes, node_span, root_ast
 from ..models import Fix
 from ..rule_registry import RuleContext
 from ..source import (
     TextEdit,
     apply_edits,
+    code_mask,
     code_identifiers,
     line_offsets,
     logical_statement_tokens,
@@ -165,6 +166,40 @@ class _Program:
     aliases: dict[str, str]
 
 
+def integer_call_division_offsets(context: RuleContext) -> frozenset[int]:
+    source = context.original_source
+    facts = context.compiler_facts
+    evidence = facts.external_calls or {}
+    divisions = evidence.get("integer_call_divisions")
+    if source is None or not divisions or facts.ast is None:
+        return frozenset()
+    compiler_source = CompilerSource(source)
+    if not compiler_source.matches_digest(evidence.get("source_sha256sum")):
+        return frozenset()
+    module = root_ast(facts.ast)
+    module_span = node_span(module)
+    if module_span is None:
+        return frozenset()
+
+    candidates = set(divisions)
+    mask = code_mask(source)
+    offsets: set[int] = set()
+    for node in iter_nodes(module, "BinOp"):
+        if node["node_id"] not in candidates:
+            continue
+        left = compiler_source.span(node["left"], source_id=module_span.source_id)
+        right = compiler_source.span(node["right"], source_id=module_span.source_id)
+        if left is None or right is None:
+            continue
+        operators = [
+            offset for offset in range(left.end, right.start)
+            if source[offset] == "/" and mask[offset]
+        ]
+        if len(operators) == 1:
+            offsets.add(operators[0])
+    return frozenset(offsets)
+
+
 def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]] | None:
     facts = context.compiler_facts
     evidence = facts.external_calls
@@ -195,7 +230,7 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
     if not _same_import_bindings(original, current, context.prior_fixes):
         return None
     before = parse_source_facts(context.original_source)
-    divisions = integer_call_division_offsets(source.original, facts)
+    divisions = integer_call_division_offsets(context)
     module_body = module["body"]
     renames = _identifier_renames(context, module_body, before)
     aliases = dict(renames)

@@ -8,7 +8,6 @@ from ..analysis import (
     is_integer_type,
     normalize_type,
 )
-from ..ast_facts import integer_call_division_offsets
 from ..constant_evaluation import integer_constant_values
 from ..models import Diagnostic, Fix
 from ..rule_helpers import (
@@ -29,6 +28,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
+from .compiler_calls import integer_call_division_offsets
 from .numeric_shift import constant_shift_replacement, runtime_shift_replacement
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
@@ -41,7 +41,7 @@ def _compiler_integer_division(
     source = context.source
     if source != context.original_source:
         return source, [], []
-    offsets = sorted(integer_call_division_offsets(source, context.compiler_facts))
+    offsets = sorted(integer_call_division_offsets(context))
     edits = [TextEdit(offset, offset + 1, "//") for offset in offsets]
     fixes = [
         Fix("VY050", line_number(source, offset), "changed integer division to //", "/", "//")
