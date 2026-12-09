@@ -706,8 +706,6 @@ REDUNDANT_CONVERT_RULES = (
 )
 
 LATE_RULES = (
-    Rule("sqrt", runner=_sqrt, changes=(crossing("VY100", (0, 4, 2)),)),
-    Rule("isqrt", runner=_isqrt, changes=(crossing("VY101", "0.5.0a1"),)),
     Rule(
         "bitwise",
         runner=_bitwise,
@@ -725,4 +723,6 @@ LATE_RULES = (
             crossing("VYD004", (0, 4, 0)),
         ),
     ),
+    Rule("sqrt", runner=_sqrt, changes=(crossing("VY100", (0, 4, 2)),)),
+    Rule("isqrt", runner=_isqrt, changes=(crossing("VY101", "0.5.0a1"),)),
 )

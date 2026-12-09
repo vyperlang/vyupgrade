@@ -138,7 +138,8 @@ preserves the shifted value's signedness. Without matching compiler evidence,
 untyped values and unresolved amounts retain the review diagnostic.
 Before VY111 starts, the call must match the current text and bindings,
 accounting for VY050 integer-division edits. The rule carries that match
-through VY110 bitwise edits outside the shift call. A nested shift rewrite can
+through VY110 bitwise edits outside the shift call. VY100 and VY101 run afterward
+so newly inserted math imports do not affect alignment. A nested shift rewrite can
 carry the outer call's type forward when the amount is unchanged. The
 rewrite checks both operands for side effects before emitting shift operators.
 

@@ -445,6 +445,43 @@ def g(x: uint256, data: Bytes[32]) -> uint256:
         ] == [expected, expected]
 
 
+def test_shift_rewrites_before_isqrt_adds_a_math_import(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+
+@external
+@pure
+def f(x: uint256, k: int256) -> uint256:
+    return shift(x, unsafe_sub(k, 195))
+
+@external
+@pure
+def g(x: uint256) -> uint256:
+    return isqrt(x)
+
+@external
+@pure
+def h(x: uint256, k: int256) -> uint256:
+    y: uint256 = isqrt(x)
+    return shift(y / 2, unsafe_sub(k / 2, 195))
+
+@external
+@pure
+def j(x: uint256) -> uint256:
+    return shift(x, 1) / isqrt(x)
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "import math" in entry.rewrite.source
+    assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for deployment in (original, migrated):
+        assert _call(deployment, "f(uint256,int256)", 144, 194) == 72
+        assert _call(deployment, "g(uint256)", 144) == 12
+        assert _call(deployment, "h(uint256,int256)", 144, 388) == 3
+        assert _call(deployment, "h(uint256,int256)", 144, 392) == 12
+        assert _call(deployment, "j(uint256)", 144) == 24
+
+
 def test_shift_rewrites_a_bitwise_value_proven_by_its_operands(tmp_path: Path) -> None:
     source = """# @version 0.3.10
 @external
