@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Make compiler-confirmed bare sibling imports explicit for Vyper 0.4.1 and
+  later (`VY132`). Validation no longer treats nested file directories as
+  compiler search roots.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

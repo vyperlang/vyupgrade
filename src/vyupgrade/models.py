@@ -418,6 +418,7 @@ class CompilerFacts:
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    unambiguous_sibling_imports: frozenset[str] = frozenset()
 
     @classmethod
     def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:

@@ -2992,3 +2992,53 @@ def test_real_compiler_zero_bound_dynarray_storage_validates(tmp_path: Path) -> 
     validation = json.loads(report.read_text())["files"][0]["validation"]
     assert validation["storage_layout_equal"] is True
     assert contract.read_text().startswith("#pragma version 0.5.0b2\n")
+
+
+@pytest.mark.parametrize("case", ["rewrite", "ignored", "shadowed"])
+def test_real_compiler_validates_nested_sibling_import_from_project_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    interfaces = Path("interfaces")
+    interfaces.mkdir()
+    interface = interfaces / "IA.vyi"
+    interface.write_text(
+        "import IB as Policy  # default policy\n"
+        "@view\n@external\ndef rate() -> uint256:\n    ...\n"
+    )
+    sibling = interfaces / "IB.vyi"
+    sibling.write_text("@view\n@external\ndef rate() -> uint256:\n    ...\n")
+    entry = Path("Lens.vy")
+    pragma = "0.4.0" if case == "shadowed" else "~=0.4.0"
+    entry.write_text(
+        f"# pragma version {pragma}\n"
+        "from interfaces import IA\n"
+        "@view\n@external\ndef rate(a: IA) -> uint256:\n"
+        "    return staticcall a.rate()\n"
+    )
+    report = Path("report.json")
+    args = [
+        str(entry), str(interface), str(sibling), "--write", "--format", "none",
+        "--target-version", "0.5.0b1", "--report-json", str(report),
+    ]
+    if case == "ignored":
+        args += ["--ignore", "VY132"]
+    elif case == "shadowed":
+        shadow = Path("IB.vy")
+        shadow.write_text("# pragma version ~=0.4.0\nVALUE: constant(uint256) = 1\n")
+        args.insert(0, str(shadow))
+
+    exit_code = main(args)
+    files = json.loads(report.read_text())["files"]
+    lens = next(file for file in files if Path(file["path"]).name == entry.name)
+    assert lens["validation"]["source_compile"] == "passed"
+    assert lens["validation"]["source_compiler"] == "0.4.0"
+    if case == "ignored":
+        assert exit_code == 2
+        assert lens["validation"]["target_compile"] == "failed"
+        assert "ModuleNotFound: IB" in lens["target_error"]
+    else:
+        assert exit_code == 0
+        assert lens["validation"]["target_compile"] == "passed"
+        expected = "from . " if case == "rewrite" else ""
+        assert f"\n{expected}import IB as Policy  # default policy\n" in interface.read_text()

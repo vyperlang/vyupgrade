@@ -106,7 +106,7 @@ modern Python interpreter.
 
 ### v0.4.1b4
 
-- Absolute relative imports disallowed: `VYD015`.
+- Absolute relative imports disallowed: `VY132`, `VYD015`.
 
 ### v0.4.1b2
 
@@ -187,8 +187,8 @@ modern Python interpreter.
   event logs to keyword arguments when the event declaration is locally known.
 - Native hex string literals added: no-op. Existing byte literals remain valid.
 - `mana` call kwarg alias added: no-op. Existing `gas=` spelling remains valid.
-- Absolute relative imports disallowed: `VYD015` flags nested modules with bare
-  sibling-style imports for manual `from . import ...` review.
+- Absolute relative imports disallowed: `VY132` makes compiler-confirmed bare
+  sibling imports explicit. `VYD015` flags bare imports without that evidence.
 
 ### v0.4.0
 

@@ -1015,25 +1015,38 @@ def _absolute_relative_imports(
     source = rule_context.source
     path = rule_context.path
     config = rule_context.config
-    if path is None or not _nested_under_config_path(path, config):
+    sibling_imports = rule_context.compiler_facts.unambiguous_sibling_imports
+    if path is None or (not sibling_imports and not _nested_under_config_path(path, config)):
         return source, [], []
+    edits: list[TextEdit] = []
+    fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
     for match in re.finditer(
-        r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?\s*(?:#.*)?$",
+        r"^import[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?"
+        r"(?=[ \t]*(?:#|\r?$))",
         source,
         re.MULTILINE,
     ):
         module = match.group(1)
-        if module in {"math"}:
+        if module == "math" or not span_is_code(rule_context.code_mask, *match.span()):
             continue
-        diagnostics.append(
-            Diagnostic(
-                "VYD015",
-                line_number(source, match.start()),
+        line = line_number(source, match.start())
+        if (
+            rule_context.is_enabled("VY132")
+            and module in sibling_imports
+        ):
+            before = match.group()
+            edits.append(TextEdit(match.start(), match.start(), "from . "))
+            fixes.append(Fix(
+                "VY132", line, "made a compiler-resolved sibling import relative",
+                before, f"from . {before}",
+            ))
+        else:
+            diagnostics.append(Diagnostic(
+                "VYD015", line,
                 "nested module uses bare import; 0.4.1 disallows implicit relative imports, review as 'from . import ...'",
-            )
-        )
-    return source, [], diagnostics
+            ))
+    return apply_edits(source, edits), fixes, diagnostics
 
 
 def _implements_tuple(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -1255,7 +1268,7 @@ RULES = (
     Rule(
         "absolute_relative_imports",
         runner=_absolute_relative_imports,
-        changes=(crossing("VYD015", (0, 4, 1)),),
+        changes=(crossing("VY132", (0, 4, 1)), crossing("VYD015", (0, 4, 1))),
     ),
     Rule("implements_tuple", runner=_implements_tuple, changes=(crossing("VY121", "0.5.0a1"),)),
     Rule(

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
@@ -21,12 +22,23 @@ _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
 _MANAGED_WORKER_ARGUMENT = "--managed-compiler-worker"
 SOURCE_VALIDATION_ARGUMENT = "--source-validation"
 INTERFACE_AST_FORMAT = "interface_ast_v1"
+LEGACY_IMPORT_FORMAT = "legacy_bare_imports_v1"
 SOURCE_EVIDENCE_FORMATS = {
     "0.3.10": "external_calls_v1",
+    "0.4.0": LEGACY_IMPORT_FORMAT,
     "0.4.3": INTERFACE_AST_FORMAT,
     "0.5.0a3": "annotated_ast",
     "0.5.0b1": "annotated_ast",
 }
+
+
+@dataclass(frozen=True)
+class LegacyBareImport:
+    importer: str
+    importer_sha256: str
+    name: str
+    binding: str
+    binding_sha256: str
 
 
 def main() -> None:
@@ -319,6 +331,8 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
 
 
 def _collect_source_evidence(data, evidence_format):
+    if evidence_format == LEGACY_IMPORT_FORMAT:
+        return _legacy_bare_import_evidence(data)
     if evidence_format == "external_calls_v1":
         from vyper.evm.opcodes import anchor_evm_version
 
@@ -340,6 +354,31 @@ def _collect_source_evidence(data, evidence_format):
                 with anchor_settings(data.settings):
                     return build_annotated_ast_dict(data)
     return None
+
+
+def _legacy_bare_import_evidence(data):
+    from vyper.ast import Import
+
+    root = data.compilation_target
+    modules = (root, *data.input_bundle._cache._ast_of.values())
+    imports = []
+    for module in modules:
+        importer_sha256 = hashlib.sha256(module.full_source_code.encode("utf-8")).hexdigest()
+        for node in module.get_children(Import):
+            if "." in node.name:
+                continue
+            binding = node._metadata["import_info"].compiler_input
+            imports.append(asdict(LegacyBareImport(
+                importer=str(module.resolved_path),
+                importer_sha256=importer_sha256,
+                name=node.name,
+                binding=str(binding.resolved_path),
+                binding_sha256=binding.sha256sum,
+            )))
+    return {
+        "source_sha256sum": hashlib.sha256(root.full_source_code.encode("utf-8")).hexdigest(),
+        "imports": imports,
+    }
 
 
 def _external_calls_0310(compiler_data):

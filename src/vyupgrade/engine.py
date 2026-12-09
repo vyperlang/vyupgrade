@@ -193,6 +193,9 @@ def prepare_migrations(
             ],
             config,
         )
+    sibling_imports = (
+        _confirmed_sibling_imports(snapshot, compilations) if snapshot is not None else {}
+    )
     files: list[MigrationFile] = []
     for request, attempt, source_version, source_compile in compilations:
         contextual_validation = request.role == "dependency"
@@ -202,6 +205,9 @@ def prepare_migrations(
         file_config = replace(config, source_version=source_version, source_ast=None)
         facts = CompilerFacts.from_artifacts(
             source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None
+        )
+        facts = replace(
+            facts, unambiguous_sibling_imports=sibling_imports.get(request.path.resolve(), frozenset())
         )
         interface_wildcards = wildcard_plans.get(request.path.resolve())
         if interface_wildcards is None:
@@ -294,6 +300,32 @@ def prepare_migrations(
         for generated_file in getattr(migration.rewrite, "generated_files", ())
     ]
     return MigrationBatch(files, generated, snapshot)
+
+
+def _confirmed_sibling_imports(
+    snapshot: ImportClosure,
+    compilations: list[tuple[MigrationRequest, SourceCompileAttempt | None, str | None, CompileResult]],
+) -> dict[Path, frozenset[str]]:
+    candidates: dict[Path, set[str]] = {}
+    evidence_by_consumer: dict[Path, dict[Path, set[str]]] = {}
+    for request, _, _, result in compilations:
+        if request.role != "project" or result.status != "passed":
+            continue
+        local: dict[Path, set[str]] = {}
+        for evidence in result.legacy_bare_imports:
+            importer, binding = Path(evidence.importer), Path(evidence.binding)
+            if binding.parent == importer.parent and binding.stem == evidence.name:
+                local.setdefault(importer, set()).add(evidence.name)
+                if importer.parent != snapshot.layout_root(importer):
+                    candidates.setdefault(importer, set()).add(evidence.name)
+        evidence_by_consumer[request.path] = local
+    for request, _, _, result in compilations:
+        if not candidates or request.role != "project" or result.status != "passed":
+            continue
+        local = evidence_by_consumer[request.path]
+        for importer in candidates.keys() & snapshot.reachable_sources(request.path):
+            candidates[importer].intersection_update(local.get(importer, ()))
+    return {path: frozenset(names) for path, names in candidates.items() if names}
 
 
 def _target_scopes(
