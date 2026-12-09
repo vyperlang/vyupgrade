@@ -27,6 +27,7 @@ from .rule_groups.legacy_diagnostics import RULES as LEGACY_DIAGNOSTIC_RULES
 from .rule_groups.legacy_interfaces import RULES as LEGACY_INTERFACE_RULES
 from .rule_groups.module_initialization import RULES as MODULE_INITIALIZATION_RULES
 from .rule_groups.numeric import (
+    EARLY_RULES as NUMERIC_EARLY_RULES,
     INTEGER_DIVISION_RULES as NUMERIC_INTEGER_DIVISION_RULES,
     LATE_RULES as NUMERIC_LATE_RULES,
     REDUNDANT_CONVERT_RULES as NUMERIC_REDUNDANT_CONVERT_RULES,
@@ -122,6 +123,7 @@ METADATA_RULES = (
 )
 
 RULES = (
+    *NUMERIC_EARLY_RULES,
     *INTERFACE_WILDCARD_RULES,
     *CUSTOM_ERROR_RULES,
     *LEGACY_EARLY_RULES,

@@ -1279,7 +1279,11 @@ def _source_evidence_formats(config: Config) -> tuple[str, ...]:
     formats = []
     call_codes = {"VY040", "VY041", "VYD003", "VY057"}
     selected = (call_codes & config.select) if config.select else call_codes
-    if target >= Version("0.4.0") and selected - config.ignore:
+    shift_codes = {"VY111", "VYD012"}
+    selected_shifts = shift_codes & config.select if config.select else shift_codes
+    if (target >= Version("0.4.0") and selected - config.ignore) or (
+        target >= Version("0.4.2") and selected_shifts - config.ignore
+    ):
         formats.append("external_calls_v1")
     if _wants_interface_ast(config):
         formats.append(INTERFACE_AST_FORMAT)
@@ -2006,7 +2010,8 @@ def _run_compile_with_formats(
         exit_status=process.exit_status,
         validated_sources=process.validated_sources,
     )
-    if result.status == "passed" and isinstance(process.rewrite_evidence, dict):
+    legacy_layout_only = result.resolved_compiler == "0.2.15" and unavailable_formats == ("layout",)
+    if (result.status == "passed" or legacy_layout_only) and isinstance(process.rewrite_evidence, dict):
         for name in requested_evidence:
             evidence = process.rewrite_evidence.get(name)
             if not isinstance(evidence, dict):

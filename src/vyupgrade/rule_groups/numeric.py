@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from io import StringIO
+from tokenize import COMMENT, generate_tokens
 
 from ..analysis import (
     SourceFacts,
@@ -25,10 +27,18 @@ from ..source import (
     code_mask,
     find_matching,
     line_number,
+    lone_cr_as_lf,
     split_top_level_args,
     span_is_code,
 )
-from .numeric_shift import constant_shift_replacement, runtime_shift_replacement
+from .numeric_shift import (
+    BoundedShiftProduct,
+    ShiftAmountTypes,
+    compiler_bounded_shift_products,
+    compiler_shift_amount_types,
+    constant_shift_replacement,
+    runtime_shift_replacement,
+)
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
 )
@@ -188,6 +198,10 @@ def _bitwise(
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
     current = source
+    rewrite_shifts = rule_context.any_enabled({"VY111", "VYD012"})
+    compiler_types = (
+        compiler_shift_amount_types(rule_context) if rewrite_shifts else ShiftAmountTypes({})
+    )
     if rule_context.is_enabled("VY110"):
         for name, operator, unary in [
             ("bitwise_and", "&", False),
@@ -196,13 +210,15 @@ def _bitwise(
             ("bitwise_not", "~", True),
         ]:
             while True:
-                current, new_fixes = _replace_builtin_call(current, name, operator, unary, "VY110")
-                if not new_fixes:
+                edits, new_fixes = _replace_builtin_call(current, name, operator, unary, "VY110")
+                if not edits:
                     break
+                current = apply_edits(current, edits)
+                compiler_types.apply_edits(edits, drop_on_call_overlap=True)
                 fixes.extend(new_fixes)
-    if rule_context.any_enabled({"VY111", "VYD012"}):
+    if rewrite_shifts:
         current_context = rule_context.with_source(current)
-        current, new_fixes, new_diagnostics = _replace_shift_builtin(current_context)
+        current, new_fixes, new_diagnostics = _replace_shift_builtin(current_context, compiler_types)
         fixes.extend(new_fixes)
         diagnostics.extend(new_diagnostics)
     return current, fixes, diagnostics
@@ -406,7 +422,7 @@ def _multiline_integer_division_assignment_context(
 
 def _replace_builtin_call(
     source: str, name: str, operator: str, unary: bool, rule: str
-) -> tuple[str, list[Fix]]:
+) -> tuple[list[TextEdit], list[Fix]]:
     mask = code_mask(source)
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
@@ -435,17 +451,18 @@ def _replace_builtin_call(
                 replacement,
             )
         )
-    selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
-    return apply_edits(source, selected_edits), selected_fixes
+    return _innermost_non_overlapping(edits, fixes)
 
 
 def _replace_shift_builtin(
-    rule_context: RuleContext,
+    rule_context: RuleContext, compiler_types: ShiftAmountTypes, *, bounded_only: bool = False,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     current = rule_context.source
     if "shift" not in current:
         return current, [], []
     all_fixes: list[Fix] = []
+    if bounded_only and not compiler_types:
+        return current, [], []
     while True:
         current_context = rule_context.with_source(current)
         mask = current_context.code_mask
@@ -455,6 +472,9 @@ def _replace_shift_builtin(
         diagnostics: list[Diagnostic] = []
         edits: list[TextEdit] = []
         for match in re.finditer(r"\bshift\s*\(", current):
+            proof = compiler_types.at(match.start())
+            if bounded_only and not isinstance(proof, BoundedShiftProduct):
+                continue
             if not span_is_code(mask, match.start(), match.end()):
                 continue
             close = find_matching(current, current.find("(", match.start()))
@@ -464,34 +484,28 @@ def _replace_shift_builtin(
             if args is None or len(args) != 2:
                 continue
             value = args[0].strip()
-            shift_by = args[1].strip()
-            negative = re.fullmatch(r"-\s*(\d[\d_]*)", shift_by)
-            negative_constant = re.fullmatch(r"-\s*([A-Za-z_][A-Za-z0-9_]*)", shift_by)
-            positive = re.fullmatch(r"\+?\s*(\d[\d_]*)", shift_by)
-            positive_constant = re.fullmatch(r"\+?\s*([A-Za-z_][A-Za-z0-9_]*)", shift_by)
-            amount = None
-            if negative is not None:
-                amount = -int(negative.group(1).replace("_", ""))
-            elif negative_constant is not None and negative_constant.group(1) in constant_values:
-                amount = -constant_values[negative_constant.group(1)]
-            elif positive is not None:
-                amount = int(positive.group(1).replace("_", ""))
-            elif positive_constant is not None and positive_constant.group(1) in constant_values:
-                amount = constant_values[positive_constant.group(1)]
-            replacement = (
-                constant_shift_replacement(value, amount)
-                if amount is not None else runtime_shift_replacement(
-                    value, shift_by, facts.vars_at_line(line_number(current, match.start())), facts,
-                    constant_values,
+            if isinstance(proof, BoundedShiftProduct):
+                call = lone_cr_as_lf(current[match.start() : close + 1])
+                if any(token.type == COMMENT for token in generate_tokens(StringIO(call).readline)):
+                    continue
+                replacement = proof.replacement(value)
+            else:
+                shift_by = args[1].strip()
+                amount = _constant_shift_amount(shift_by, constant_values)
+                replacement = (
+                    constant_shift_replacement(value, amount)
+                    if amount is not None else runtime_shift_replacement(
+                        value, shift_by, facts.vars_at_line(line_number(current, match.start())),
+                        facts, constant_values, compiler_types=proof,
+                    )
                 )
-            )
             if replacement is None:
                 if rule_context.is_enabled("VYD012"):
                     diagnostics.append(
                         Diagnostic(
                             "VYD012",
                             line_number(current, match.start()),
-                            "shift() with side-effecting operands or an untyped amount needs"
+                            "shift() with side-effecting or untyped operands needs"
                             " manual << or >> review",
                         )
                     )
@@ -514,6 +528,22 @@ def _replace_shift_builtin(
         selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
         all_fixes.extend(selected_fixes)
         current = apply_edits(current, selected_edits)
+        compiler_types.apply_edits(selected_edits)
+
+
+def _constant_shift_amount(shift_by: str, constants: dict[str, int]) -> int | None:
+    literal = re.fullmatch(r"([+-]?)\s*(\d[\d_]*)", shift_by)
+    if literal is not None:
+        sign, digits = literal.groups()
+        return int(sign + digits.replace("_", ""))
+    name = re.fullmatch(r"([+-]?)\s*([A-Za-z_][A-Za-z0-9_]*)", shift_by)
+    if name is not None and name[2] in constants:
+        return -constants[name[2]] if name[1] == "-" else constants[name[2]]
+    return None
+
+
+def _bounded_legacy_shifts(context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
+    return _replace_shift_builtin(context, compiler_bounded_shift_products(context), bounded_only=True)
 
 
 def _name_is_user_defined(facts: SourceFacts, name: str) -> bool:
@@ -674,6 +704,14 @@ def _expression_has_narrow_unsigned_integer(expr: str, vars_for_line: dict[str, 
     return False
 
 
+EARLY_RULES = (
+    Rule(
+        "bounded_legacy_shifts",
+        runner=_bounded_legacy_shifts,
+        changes=(crossing("VY111", (0, 4, 2)),),
+    ),
+)
+
 INTEGER_DIVISION_RULES = (
     Rule(
         "integer_division",
@@ -695,8 +733,6 @@ REDUNDANT_CONVERT_RULES = (
 )
 
 LATE_RULES = (
-    Rule("sqrt", runner=_sqrt, changes=(crossing("VY100", (0, 4, 2)),)),
-    Rule("isqrt", runner=_isqrt, changes=(crossing("VY101", "0.5.0a1"),)),
     Rule(
         "bitwise",
         runner=_bitwise,
@@ -714,4 +750,6 @@ LATE_RULES = (
             crossing("VYD004", (0, 4, 0)),
         ),
     ),
+    Rule("sqrt", runner=_sqrt, changes=(crossing("VY100", (0, 4, 2)),)),
+    Rule("isqrt", runner=_isqrt, changes=(crossing("VY101", "0.5.0a1"),)),
 )
