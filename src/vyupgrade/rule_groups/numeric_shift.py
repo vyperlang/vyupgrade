@@ -61,7 +61,11 @@ def runtime_shift_replacement(
         return None
     constants = constant_values or {}
     if compiler_types is None:
-        if any(isinstance(node, ast.Name) and node.id in constants for node in ast.walk(value_expr)):
+        declared_constants = facts.module_constant_names.union(constants)
+        if (
+            any(isinstance(node, ast.Name) and node.id in declared_constants for node in ast.walk(value_expr))
+            or not _constants_in_shift_arithmetic(amount_expr, constants)
+        ):
             return None
         try:
             value_type = _integer_expression_type(value_expr, vars_for_line, facts, constants)
@@ -211,6 +215,27 @@ def _inline_integer_constants(expr: str, tree: ast.expr, constants: dict[str, in
         replacement = f"({value})" if value < 0 else str(value)
         edits.append(TextEdit(start, end, replacement))
     return apply_edits(expr, edits)
+
+
+def _constants_in_shift_arithmetic(expr: ast.expr, constants: dict[str, int]) -> bool:
+    arithmetic = [expr]
+    allowed = set()
+    for node in arithmetic:
+        if isinstance(node, ast.Name):
+            allowed.add(node)
+        elif isinstance(node, ast.BinOp):
+            arithmetic.extend((node.left, node.right))
+        elif isinstance(node, ast.UnaryOp):
+            arithmetic.append(node.operand)
+        elif (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "convert" and node.args and isinstance(node.args[0], ast.Name)
+        ):
+            allowed.add(node.args[0])
+    return all(
+        node in allowed for node in ast.walk(expr)
+        if isinstance(node, ast.Name) and node.id in constants
+    )
 
 
 def _integer_expression_type(
