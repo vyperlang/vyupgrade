@@ -10,7 +10,7 @@ from ..ast_facts import CompilerSource, SourceSpan, calls, node_span, root_ast
 from ..rule_helpers import operator_operand
 from ..rule_registry import RuleContext
 from ..source import TextEdit, apply_edits
-from .compiler_calls import unchanged_call_starts
+from .compiler_calls import aligned_call_arguments
 from .numeric_types import is_signed_integer_type, is_unsigned_integer_type
 
 # Builtins without side effects. The sign-dispatching rewrite evaluates the amount
@@ -164,14 +164,14 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
             and span.start < amount.start < amount.end < span.end
         ):
             spans[span] = _AmountSite(amount, ShiftTypes(amount_type, value_type))
-    starts = unchanged_call_starts(context, original, module, module_span.source_id, list(spans))
-    sites = {}
-    for call, site in spans.items():
-        start = starts.get(call.start)
-        if start is not None:
-            amount_start = site.span.start + (start - call.start)
-            sites[start] = replace(site, span=replace(site.span, start=amount_start))
-    return ShiftAmountTypes(sites)
+    aligned = aligned_call_arguments(
+        context, original, module, module_span.source_id,
+        {call: site.span for call, site in spans.items()},
+    )
+    return ShiftAmountTypes({
+        site.call_start: replace(spans[call], span=site.argument)
+        for call, site in aligned.items()
+    })
 
 
 def _inline_integer_constants(expr: str, tree: ast.expr, constants: dict[str, int]) -> str:
@@ -194,7 +194,7 @@ def _integer_expression_type(
 ) -> str | None:
     if isinstance(expr, ast.Constant) or (isinstance(expr, ast.Name) and expr.id in constants):
         return None
-    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub)):
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
         return _integer_expression_type(expr.operand, vars_for_line, facts, constants)
     if isinstance(expr, ast.IfExp):
         operands = (expr.body, expr.orelse)
@@ -206,7 +206,10 @@ def _integer_expression_type(
     elif isinstance(expr, ast.BinOp):
         if isinstance(expr.op, (ast.LShift, ast.RShift)):
             return _integer_expression_type(expr.left, vars_for_line, facts, constants)
-        if not isinstance(expr.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)):
+        if not isinstance(expr.op, (
+            ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod,
+            ast.BitAnd, ast.BitOr, ast.BitXor,
+        )):
             return None
         operands = (expr.left, expr.right)
     else:

@@ -57,6 +57,13 @@ class _Tokens:
 
 
 @dataclass(frozen=True)
+class _FunctionOffsets:
+    starts: dict[int, int] = field(default_factory=dict)
+    ends: dict[int, int] = field(default_factory=dict)
+    divisions: list[int] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class _Alignment:
     original: _Tokens
     current: _Tokens
@@ -124,14 +131,14 @@ class _Alignment:
             and (old.string, new.string) == ("/", "//")
         )
 
-    def function_offsets(self, name: str) -> tuple[dict[int, int], dict[int, int]] | None:
+    def function_offsets(self, name: str) -> _FunctionOffsets | None:
         old = self.original.functions.get(name)
         new = self.current.functions.get(name)
         if not old or not new or len(old) != len(new):
             return None
         local = self.before.function_vars.get(old[0][0].start[0], {})
         renames = {(a, b) for a, b in self.aliases.items() if a not in local and b not in local}
-        starts, ends = {}, {}
+        offsets = _FunctionOffsets()
         for left, right in zip(old, new, strict=True):
             if left[0].line[: left[0].start[1]] != right[0].line[: right[0].start[1]]:
                 return None
@@ -141,8 +148,11 @@ class _Alignment:
                 self._matches(a, b, renames) for a, b in zip(left, right, strict=True)
             ):
                 for a, b in zip(left, right, strict=True):
-                    starts[self.original.offset(a.start)] = self.current.offset(b.start)
-                    ends[self.original.offset(a.end)] = self.current.offset(b.end)
+                    start = self.original.offset(a.start)
+                    offsets.starts[start] = self.current.offset(b.start)
+                    offsets.ends[self.original.offset(a.end)] = self.current.offset(b.end)
+                    if a.type == b.type == OP and (a.string, b.string) == ("/", "//"):
+                        offsets.divisions.append(start)
                 continue
             # Replaced statements have no call-site provenance.
             before = self.original.source[
@@ -153,11 +163,16 @@ class _Alignment:
             ]
             if (before, after) not in self.statements:
                 return None
-        return starts, ends
+        return offsets
 
-    def preserves_call(self, span: SourceSpan, start: int, end: int) -> bool:
+    def preserves_call(self, span: SourceSpan, start: int, end: int, divisions: list[int]) -> bool:
         original_call = self.original.source[span.start : span.end]
-        if original_call != self.current.source[start:end]:
+        rewritten_call = apply_edits(original_call, [
+            TextEdit(offset - span.start, offset - span.start + 1, "//")
+            for offset in divisions
+            if span.start <= offset < span.end
+        ])
+        if rewritten_call != self.current.source[start:end]:
             return False
         before = self.before.vars_at_line(bisect_right(self.original.lines, span.start))
         after = self.after.vars_at_line(bisect_right(self.current.lines, start))
@@ -227,33 +242,46 @@ class _Program:
     aliases: dict[str, str]
 
 
-def unchanged_call_starts(
+@dataclass(frozen=True)
+class AlignedCallArgument:
+    call_start: int
+    argument: SourceSpan
+
+
+def aligned_call_arguments(
     context: RuleContext,
     original: CompilerSource,
     module: dict,
     source_id: int,
-    spans: list[SourceSpan],
-) -> dict[int, int]:
-    """Map original call starts to the current revision when their bindings still match."""
+    arguments: dict[SourceSpan, SourceSpan],
+) -> dict[SourceSpan, AlignedCallArgument]:
+    """Project call and argument offsets when the call and its bindings still match."""
     alignment = _Alignment.from_context(
         context, original, module, source_id, allow_integer_division=True
     )
     if alignment is None:
         return {}
-    starts: dict[int, int] = {}
-    ends: dict[int, int] = {}
+    offsets = _FunctionOffsets()
     for name in alignment.original.functions:
         aligned = alignment.function_offsets(name)
         if aligned is not None:
-            function_starts, function_ends = aligned
-            starts.update(function_starts)
-            ends.update(function_ends)
-    return {
-        span.start: starts[span.start]
-        for span in spans
-        if span.start in starts and span.end in ends
-        and alignment.preserves_call(span, starts[span.start], ends[span.end])
-    }
+            offsets.starts.update(aligned.starts)
+            offsets.ends.update(aligned.ends)
+            offsets.divisions.extend(aligned.divisions)
+    sites = {}
+    for call, argument in arguments.items():
+        start, end = offsets.starts.get(call.start), offsets.ends.get(call.end)
+        arg_start = offsets.starts.get(argument.start)
+        arg_end = offsets.ends.get(argument.end)
+        if (
+            start is not None and end is not None and arg_start is not None and arg_end is not None
+            and start < arg_start < arg_end < end
+            and alignment.preserves_call(call, start, end, offsets.divisions)
+        ):
+            sites[call] = AlignedCallArgument(
+                start, SourceSpan(arg_start, arg_end - arg_start, argument.source_id)
+            )
+    return sites
 
 
 def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]] | None:
@@ -401,12 +429,12 @@ def _changed_bindings(before: SourceFacts, after: SourceFacts, aliases: dict[str
 def _function_edits(
     context: RuleContext,
     function: dict[str, Any],
-    aligned: tuple[dict[int, int], dict[int, int]],
+    aligned: _FunctionOffsets,
     program: _Program,
     taken: set[str],
 ) -> tuple[list[TextEdit], list[Fix]] | None:
     source, source_id = program.source, program.source_id
-    starts, ends = aligned
+    starts, ends = aligned.starts, aligned.ends
     function_span = source.span(function, source_id=source_id)
     if function_span is None or function_span.start not in starts:
         return None

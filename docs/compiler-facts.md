@@ -136,10 +136,10 @@ by its span and supplies the shifted value's type and the fixed integer
 type of the amount. Both take precedence over source inference. The rewrite
 preserves the shifted value's signedness. Without matching compiler evidence,
 untyped values and unresolved amounts retain the review diagnostic.
-Before VY111 starts, the call must match the current text and
-bindings. A nested shift rewrite can carry the outer call’s type forward
-when the amount is unchanged. The rewrite checks both operands for side
-effects before emitting shift operators.
+Before VY111 starts, the call must match the current text and bindings,
+accounting for VY050 integer-division edits. A nested shift rewrite can
+carry the outer call's type forward when the amount is unchanged. The
+rewrite checks both operands for side effects before emitting shift operators.
 
 `VYD025` flags an interface edit that could turn a read-only external call
 into a state-changing call, reject a previously permitted call, or make an

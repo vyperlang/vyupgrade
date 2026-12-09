@@ -300,7 +300,7 @@ def f(x: uint256, k: int128, n: uint8) -> uint256:
     entry = _validated_migration(tmp_path, source, "0.5.0b1")
     assert "shift(" not in entry.rewrite.source
     original = _deploy(entry.path, source, "0.3.10")
-    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    migrated = _deploy(entry.path, entry.rewrite.source if compiler_only else rewritten.source, "0.5.0b1")
     for k in (-1, 0, 1):
         assert _call(original, "f(uint256,int128,uint8)", 240, k, 1) == _call(
             migrated, "f(uint256,int128,uint8)", 240, k, 1
@@ -350,7 +350,7 @@ from vyper.interfaces import ERC20
 @pure
 def f(x: uint256, k: int256, token: ERC20) -> uint256:
     y: uint256 = x / 2
-    return shift(shift(y, k), unsafe_sub(k, 195))
+    return shift(shift(y, k), unsafe_sub(k / 2, 195))
 
 @external
 @pure
@@ -360,7 +360,25 @@ def g(x: uint256, data: Bytes[32]) -> uint256:
     assert "from ethereum.ercs import IERC20" in entry.rewrite.source
     assert "token: IERC20" in entry.rewrite.source
     assert "x // 2" in entry.rewrite.source
+    assert "unsafe_sub(k // 2, 195)" in entry.rewrite.source
     assert "shift(" not in entry.rewrite.source
+
+
+def test_shift_rewrites_a_bitwise_value_proven_by_its_operands(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+@external
+@pure
+def f(x: uint256, k: int256) -> uint256:
+    return shift(bitwise_and(x, x), k)
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(" not in entry.rewrite.source
+    original = _deploy(entry.path, source, "0.3.10")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
+    for k in (-1, 1):
+        assert _call(original, "f(uint256,int256)", 240, k) == _call(
+            migrated, "f(uint256,int256)", 240, k
+        )
 
 
 def test_shift_amount_conversions_and_signs_preserve_executed_results(tmp_path):
