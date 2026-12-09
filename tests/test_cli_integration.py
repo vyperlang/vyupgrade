@@ -1670,6 +1670,52 @@ version = "0.1.0"
     }
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_real_legacy_root_lock_preserves_pins_if_current(tmp_path: Path, stale: bool) -> None:
+    manifest = tmp_path / "pyproject.toml"
+    project = """[project]
+name = "legacy-root"
+version = "0.1.0"
+requires-python = ">=3.11"
+"""
+    lock_command = [find_uv_bin(), "lock", "--project", str(tmp_path)]
+    manifest.write_text(project + 'dependencies = ["vyper==0.4.0", "snekmate==0.1.0"]\n')
+    subprocess.run(lock_command, check=True, capture_output=True, text=True)
+    current_manifest = (
+        project + 'dependencies = ["vyper>=0.4.0,<0.5", "snekmate>=0.1.0,<=0.1.2"]\n'
+    )
+    manifest.write_text(current_manifest)
+    subprocess.run(lock_command, check=True, capture_output=True, text=True)
+    lockfile = tmp_path / "uv.lock"
+    legacy_lock = lockfile.read_bytes().replace(
+        b'source = { virtual = "." }', b'source = { editable = "." }'
+    )
+    lockfile.write_bytes(legacy_lock)
+    if stale:
+        manifest.write_text(current_manifest.replace("vyper>=0.4.0,<0.5", "vyper==0.4.3"))
+    contract = tmp_path / "contract.vy"
+    contract.write_text("# pragma version ~=0.4\nvalue: public(uint256)\n")
+
+    result = compile_source_file(
+        contract, Config(paths=(contract,), target_version="0.4.3"), "0.4.3"
+    )
+
+    assert result.status == "passed", result.stderr
+    assert result.resolved_compiler == ("0.4.3" if stale else "0.4.0")
+    assert result.compiler_authority == ("project-manifest" if stale else "project-lock")
+    assert result.dependency_context is not None
+    packages = {package.name: package.version for package in result.dependency_context.resolved_packages}
+    assert packages["snekmate"] == ("0.1.2" if stale else "0.1.0")
+    identity = result.dependency_context.lockfile
+    if stale:
+        assert identity is None
+    else:
+        assert identity is not None
+        assert identity.path == str(lockfile.resolve())
+        assert identity.sha256 == hashlib.sha256(legacy_lock).hexdigest()
+    assert lockfile.read_bytes() == legacy_lock
+
+
 def test_real_stale_lock_provisions_from_manifest_without_rewriting_lock(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()

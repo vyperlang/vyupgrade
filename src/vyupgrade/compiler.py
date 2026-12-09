@@ -13,7 +13,7 @@ import time
 import tomllib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field as dataclass_field, replace
 from functools import cache
 from itertools import pairwise
@@ -2836,9 +2836,6 @@ def _declared_project_environment(
     root = workspace_manifest.parent.resolve()
     selected_root = pyproject.parent.resolve()
     lockfile = root / "uv.lock"
-    # A lock that no longer matches its manifest cannot provision what the manifest declares, so
-    # it is resolved like an unlocked project: from the manifest, in a mirror without the lock.
-    locked = lockfile.is_file() and _lock_matches_manifest(root, timeout=network_timeout)
     selected_data = _project_data(pyproject)
     root_data = _project_data(workspace_manifest)
     project = selected_data.get("project")
@@ -2850,53 +2847,69 @@ def _declared_project_environment(
         root_data,
         workspace_members,
     )
-    context = DependencyContext(
-        mode="project",
-        project_root=str(root),
-        manifest=_content_identity(workspace_manifest),
-        lockfile=_content_identity(lockfile) if locked else None,
-        python_constraint=python_constraint if isinstance(python_constraint, str) else None,
-        declared_sources=tuple(
-            sorted(
-                (_tree_identity(path) for path in declared_source_paths),
-                key=lambda identity: identity.path,
+    with ExitStack() as stack:
+        environment_project = selected_root
+        lock_identity = None
+        if lockfile.is_file() and _lock_matches_manifest(root, timeout=network_timeout):
+            lock_identity = _content_identity(lockfile)
+        else:
+            directory = stack.enter_context(tempfile.TemporaryDirectory(prefix="vyupgrade-project-"))
+            mirror = _mirror_declared_project(
+                root,
+                Path(directory),
+                _declared_relative_source_paths(workspace_manifest, root_data),
             )
-        ),
-    )
-    if locked:
-        yield (
-            _project_environment_command(
-                command,
-                selected_root,
-                pyproject,
-                project_compiler=project_compiler,
-                frozen=True,
-                marker_environment=marker_environment,
-                python_pin=python_pin,
-            ),
-            context,
-        )
-        return
+            environment_project = mirror / selected_root.relative_to(root)
+            if lockfile.is_file():
+                lock_identity = _check_legacy_root_lock(lockfile, mirror, timeout=network_timeout)
 
-    with tempfile.TemporaryDirectory(prefix="vyupgrade-project-") as raw_directory:
-        temporary_root = _mirror_declared_project(
-            root,
-            Path(raw_directory),
-            _declared_relative_source_paths(workspace_manifest, root_data),
+        context = DependencyContext(
+            mode="project",
+            project_root=str(root),
+            manifest=_content_identity(workspace_manifest),
+            lockfile=lock_identity,
+            python_constraint=python_constraint if isinstance(python_constraint, str) else None,
+            declared_sources=tuple(
+                sorted(
+                    (_tree_identity(path) for path in declared_source_paths),
+                    key=lambda identity: identity.path,
+                )
+            ),
         )
-        temporary_project = temporary_root / selected_root.relative_to(root)
         yield (
             _project_environment_command(
                 command,
-                temporary_project,
+                environment_project,
                 pyproject,
                 project_compiler=project_compiler,
-                frozen=False,
+                frozen=lock_identity is not None,
                 marker_environment=marker_environment,
                 python_pin=python_pin,
             ),
             context,
         )
+
+
+def _check_legacy_root_lock(lockfile: Path, mirror: Path, *, timeout: float) -> ContentIdentity | None:
+    root_name = _project_name(mirror / "pyproject.toml")
+    if root_name is None:
+        return None
+    pattern = (
+        rf'(?m)^(\[\[package\]\]\r?\nname = "{re.escape(root_name)}"\r?\n'
+        r'(?:version = "[^"\r\n]+"\r?\n)?)source = \{ editable = "\." \}(\r?)$'
+    ).encode()
+    original = lockfile.read_bytes()
+    normalized, edits = re.subn(pattern, rb'\1source = { virtual = "." }\2', original)
+    if edits != 1:
+        return None
+
+    mirror_lock = mirror / lockfile.name
+    mirror_lock.write_bytes(normalized)
+    if _lock_matches_manifest(mirror, timeout=timeout):
+        return ContentIdentity(str(lockfile.resolve()), hashlib.sha256(original).hexdigest())
+    # Stale pins must not seed the unlocked manifest resolution.
+    mirror_lock.unlink()
+    return None
 
 
 def _lock_matches_manifest(root: Path, *, timeout: float) -> bool:
