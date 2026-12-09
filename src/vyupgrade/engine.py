@@ -319,11 +319,16 @@ def _confirmed_sibling_imports(
                 if importer.parent != snapshot.layout_root(importer):
                     candidates.setdefault(importer, set()).add(evidence.name)
         evidence_by_consumer[request.path] = local
-    for request, _, _, _ in compilations:
+    for request, _, _, result in compilations:
         if not candidates or request.role != "project" or request.path.suffix != ".vy":
             continue
         local = evidence_by_consumer.get(request.path, {})
-        for importer in candidates.keys() & snapshot.reachable_sources(request.path):
+        observed = result.loaded_sources
+        if observed is None:
+            entry = snapshot.captured_path(request.path)
+            assert entry is not None
+            observed = snapshot.staged_sources(entry)
+        for importer in candidates.keys() & observed:
             candidates[importer].intersection_update(local.get(importer, ()))
     return {path: frozenset(names) for path, names in candidates.items() if names}
 

@@ -1200,7 +1200,7 @@ def test_compile_target_source_enables_decimals_for_decimal_code(monkeypatch, tm
 
     assert result.status == "passed"
     assert calls["compiler"] == (None, "0.4.3", None)
-    assert calls["run"] == (["vyper"], True, (contract.parent,), True)
+    assert calls["run"] == (["vyper"], True, (), True)
 
 
 def test_compile_target_source_enables_decimals_for_math_import(monkeypatch, tmp_path) -> None:

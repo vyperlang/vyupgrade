@@ -2994,31 +2994,42 @@ def test_real_compiler_zero_bound_dynarray_storage_validates(tmp_path: Path) -> 
     assert contract.read_text().startswith("#pragma version 0.5.0b2\n")
 
 
-@pytest.mark.parametrize("case", ["rewrite", "ignored", "shadowed"])
+@pytest.mark.parametrize("case", ["rewrite", "ignored", "shadowed", "math", "mixed_binding"])
 def test_real_compiler_validates_nested_sibling_import_from_project_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    interfaces = Path("interfaces")
-    interfaces.mkdir()
+    interfaces = Path("contracts/interfaces")
+    interfaces.mkdir(parents=True)
+    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
+    module = "math" if case == "math" else "IB"
+    import_line = f"import {module} as Policy  # default policy\n"
     interface = interfaces / "IA.vyi"
-    interface.write_text(
-        "import IB as Policy  # default policy\n"
-        "@view\n@external\ndef rate() -> uint256:\n    ...\n"
+    interface.write_text(import_line + "@view\n@external\ndef rate() -> uint256:\n    ...\n")
+    sibling = interfaces / ("math.vy" if case == "math" else "IB.vyi")
+    sibling.write_text(
+        "VALUE: constant(uint256) = 1\n" if case == "math"
+        else "@view\n@external\ndef rate() -> uint256:\n    ...\n"
     )
-    sibling = interfaces / "IB.vyi"
-    sibling.write_text("@view\n@external\ndef rate() -> uint256:\n    ...\n")
-    entry = Path("Lens.vy")
-    pragma = "0.4.0" if case == "shadowed" else "~=0.4.0"
+    entry = Path("contracts/Lens.vy")
+    pragma = "0.4.0" if case in {"shadowed", "math"} else "~=0.4.0"
     entry.write_text(
         f"# pragma version {pragma}\n"
         "from interfaces import IA\n"
         "@view\n@external\ndef rate(a: IA) -> uint256:\n"
         "    return staticcall a.rate()\n"
     )
+    other = Path("modern/Other.vy")
+    other.parent.mkdir()
+    if case == "mixed_binding":
+        # Vyper normalizes the identifier and loads IA despite the scanner missing the edge.
+        other.write_text("#pragma version 0.4.3\nfrom contracts.interfaces import \uff29\uff21\n")
+        other.with_name("IB.vyi").write_text("@external\n@view\ndef other_rate() -> uint256:\n    ...\n")
+    else:
+        other.write_text("#pragma version 0.4.3\nfrom ethereum.ercs import IERC20\n")
     report = Path("report.json")
     args = [
-        str(entry), str(interface), str(sibling), "--write", "--format", "none",
+        str(entry), str(other), str(interface), str(sibling), "--write", "--format", "none",
         "--target-version", "0.5.0b1", "--report-json", str(report),
     ]
     if case == "ignored":
@@ -3027,18 +3038,41 @@ def test_real_compiler_validates_nested_sibling_import_from_project_root(
         shadow = Path("IB.vy")
         shadow.write_text("# pragma version ~=0.4.0\nVALUE: constant(uint256) = 1\n")
         args.insert(0, str(shadow))
+    elif case == "mixed_binding":
+        args.insert(0, str(other.with_name("IB.vyi")))
 
     exit_code = main(args)
     files = json.loads(report.read_text())["files"]
     lens = next(file for file in files if Path(file["path"]).name == entry.name)
     assert lens["validation"]["source_compile"] == "passed"
     assert lens["validation"]["source_compiler"] == "0.4.0"
-    if case == "ignored":
+    if case in {"ignored", "mixed_binding"}:
         assert exit_code == 2
         assert lens["validation"]["target_compile"] == "failed"
         assert "ModuleNotFound: IB" in lens["target_error"]
+        assert interface.read_text().startswith(import_line)
+        if case == "mixed_binding":
+            modern = next(file for file in files if Path(file["path"]).name == other.name)
+            assert modern["validation"]["source_compile"] == "passed"
+            assert modern["validation"]["target_compile"] == "passed"
     else:
         assert exit_code == 0
         assert lens["validation"]["target_compile"] == "passed"
-        expected = "from . " if case == "rewrite" else ""
-        assert f"\n{expected}import IB as Policy  # default policy\n" in interface.read_text()
+        expected = "" if case == "shadowed" else "from . "
+        assert f"\n{expected}{import_line}" in interface.read_text()
+
+
+def test_real_compiler_keeps_explicit_root_in_dependency_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    lib = Path("lib")
+    lib.mkdir()
+    Path("Lens.vy").write_text("#pragma version 0.4.3\nfrom lib import A\n")
+    (lib / "A.vy").write_text("import B\n")
+    (lib / "B.vy").write_text("VALUE: constant(uint256) = 1\n")
+
+    assert main([
+        "Lens.vy", "--compiler-search-paths", "lib", "--include-dependencies", "--write",
+        "--closure-output", "closure", "--target-version", "0.4.3",
+    ]) == 0

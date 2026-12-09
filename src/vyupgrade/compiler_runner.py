@@ -35,7 +35,6 @@ SOURCE_EVIDENCE_FORMATS = {
 @dataclass(frozen=True)
 class LegacyBareImport:
     importer: str
-    importer_sha256: str
     name: str
     binding: str
     binding_sha256: str
@@ -361,22 +360,24 @@ def _legacy_bare_import_evidence(data):
 
     root = data.compilation_target
     modules = (root, *data.input_bundle._cache._ast_of.values())
+    importers = {}
     imports = []
     for module in modules:
-        importer_sha256 = hashlib.sha256(module.full_source_code.encode("utf-8")).hexdigest()
+        importer = str(module.resolved_path)
+        importers[importer] = hashlib.sha256(module.full_source_code.encode("utf-8")).hexdigest()
         for node in module.get_children(Import):
             if "." in node.name:
                 continue
             binding = node._metadata["import_info"].compiler_input
             imports.append(asdict(LegacyBareImport(
-                importer=str(module.resolved_path),
-                importer_sha256=importer_sha256,
+                importer=importer,
                 name=node.name,
                 binding=str(binding.resolved_path),
                 binding_sha256=binding.sha256sum,
             )))
     return {
-        "source_sha256sum": hashlib.sha256(root.full_source_code.encode("utf-8")).hexdigest(),
+        "source_sha256sum": importers[str(root.resolved_path)],
+        "importers": importers,
         "imports": imports,
     }
 

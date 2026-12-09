@@ -1028,7 +1028,7 @@ def _absolute_relative_imports(
         re.MULTILINE,
     ):
         module = match.group(1)
-        if module == "math" or not span_is_code(rule_context.code_mask, *match.span()):
+        if not span_is_code(rule_context.code_mask, *match.span()):
             continue
         line = line_number(source, match.start())
         if (
@@ -1041,7 +1041,7 @@ def _absolute_relative_imports(
                 "VY132", line, "made a compiler-resolved sibling import relative",
                 before, f"from . {before}",
             ))
-        else:
+        elif module != "math" or module in sibling_imports:
             diagnostics.append(Diagnostic(
                 "VYD015", line,
                 "nested module uses bare import; 0.4.1 disallows implicit relative imports, review as 'from . import ...'",
