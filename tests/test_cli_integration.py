@@ -2361,19 +2361,24 @@ value: public(uint256)
         ('vyper = {version = "^0.3.8, !=0.3.10"}', "0.3.9", "", ()),
         ('vyper = "~0.3.8, !=0.3.10"', "0.3.9", "", ()),
         ('vyper = ">=0.3.8"', "0.4.3", "", ()),
+        ('vyper = "*"', "0.4.3", "", ()),
         ('vyper = ">=0.4.0, ==0.4.1b4"', "0.4.1b4", "", ()),
+        ('vyper = "===0.4.1b4"', "0.4.1b4", "", ()),
         ('vyper = "0.3.10"', "0.3.9", 'source-version = "0.3.9"\n', ()),
         ('vyper = "0.3.10"', "0.3.9", "", ("--source-version", ">=0.3.9,<0.5")),
+        ('vyper = "==0.3.10, !=0.3.10"', None, "", ()),
+        ('vyper = "^invalid"', None, "", ()),
     ],
     ids=[
         "mixed-case", "caret-with-exclusion", "tilde-with-exclusion", "open-range",
-        "exact-beta", "config-pin", "cli-range-floor",
+        "wildcard", "exact-beta", "arbitrary-equality", "config-pin", "cli-range-floor",
+        "unsatisfiable", "malformed",
     ],
 )
 def test_real_poetry_compiler_validates_source_without_pragma(
     tmp_path: Path,
     dependency: str,
-    expected: str,
+    expected: str | None,
     config_version: str,
     args: tuple[str, ...],
 ) -> None:
@@ -2384,7 +2389,7 @@ def test_real_poetry_compiler_validates_source_without_pragma(
     contract = tmp_path / "contract.vy"
     contract.write_text(
         "@external\ndef __init__(owner: address):\n    pass\n"
-        if expected.startswith("0.3.")
+        if expected and expected.startswith("0.3.")
         else "owner: public(address)\n"
     )
     report = tmp_path / "report.json"
@@ -2394,9 +2399,10 @@ def test_real_poetry_compiler_validates_source_without_pragma(
             str(contract), "--diff", "--format", "none", "--target-version", "0.4.3",
             "--report-json", str(report), "--config", str(manifest), *args,
         ]
-    ) == 0
+    ) == (0 if expected else 3)
 
-    validation = json.loads(report.read_text())["files"][0]["validation"]
+    file_report = json.loads(report.read_text())["files"][0]
+    validation = file_report["validation"]
     source = validation["source_attestation"]
     assert validation["source_compiler"] == expected
     from_poetry = not (config_version or args)
@@ -2405,6 +2411,10 @@ def test_real_poetry_compiler_validates_source_without_pragma(
         entry["path"] for entry in source["declared_spec"]["compiler_declarations"]
     ]
     assert declared_paths == ([str(manifest)] if from_poetry else [])
+    if expected is None:
+        assert source["failure_origin"] == "environment"
+        assert source["compiler_started"] is False
+        assert str(manifest) in file_report["source_error"]
 
 
 def test_real_conflicting_project_and_source_declarations_are_environment_origin(

@@ -129,7 +129,7 @@ class OverlayLayoutConflictError(ValueError):
 
 
 class ProjectEnvironmentError(ValueError):
-    """The selected project interpreter could not satisfy the compile request."""
+    """The project environment could not satisfy the compile request."""
 
 
 @dataclass
@@ -444,6 +444,8 @@ def compile_source_file(path: Path, config: Config, source_version: str | None) 
         return CompileResult("skipped")
     with _source_compile_path(path, config) as (staged, compile_config, paths):
         prepared = _prepare_source_command(path, staged, config, source_version)
+        if isinstance(prepared, CompileResult):
+            return prepared
         result = _run_compile_with_formats(
             prepared.arguments, staged, compile_config, SOURCE_FORMATS, (),
             prepared.suppress_warnings,
@@ -1253,6 +1255,8 @@ def compile_source_ast(path: Path, config: Config, source_version: str | None) -
         return CompileResult("skipped")
     with _source_compile_path(path, config) as (staged, compile_config, paths):
         prepared = _prepare_source_command(path, staged, config, source_version)
+        if isinstance(prepared, CompileResult):
+            return prepared
         result: CompileResult | None = None
         formats = ("annotated_ast", "ast")
         if _command_vyper_version(prepared.arguments) == "0.3.10" and not _project_declares_vyper(
@@ -1764,12 +1768,14 @@ def _abi_input_types(entry: dict[str, object]) -> str:
 
 def _prepare_source_command(
     path: Path, staged: Path, config: Config, source_version: str | None
-) -> _SourceCompilerCommand:
+) -> _SourceCompilerCommand | CompileResult:
     source_spec = source_version or config.source_version or infer_pragma(
         staged.read_text(encoding="utf-8")
     )
     if not config.source_vyper and source_spec is None:
         poetry = _poetry_compiler(_nearest_pyproject(path.parent))
+        if isinstance(poetry, CompileResult):
+            return poetry
         if poetry is not None:
             return _SourceCompilerCommand(
                 _compiler_command(None, poetry.version, config.source_python),
@@ -3228,7 +3234,7 @@ def _project_declares_vyper(
     return pyproject is not None and bool(_project_vyper_specs(pyproject, marker_environment))
 
 
-def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | None:
+def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | CompileResult | None:
     if pyproject is None:
         return None
     match _project_data(pyproject):
@@ -3252,24 +3258,35 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | None:
             return None
     if _project_has_vyper_requirement(pyproject):
         return None
+    manifest = pyproject.resolve()
+    spec = spec.strip()
     try:
+        if not spec:
+            raise InvalidSpecifier("expected a version constraint")
         clauses = (_poetry_version_clause(clause) for clause in spec.split(","))
         specifiers = SpecifierSet(",".join(clauses))
         version = _poetry_version(specifiers)
-    except (InvalidVersion, InvalidSpecifier):
-        return None
-    if version is None:
-        return None
+        if version is None:
+            raise ProjectEnvironmentError("no known Vyper release matches")
+    except (InvalidVersion, InvalidSpecifier, ProjectEnvironmentError) as exc:
+        return CompileResult(
+            "failed",
+            stderr=f"{manifest}: Poetry Vyper requirement {spec!r}: {exc}",
+            dependency_context=DependencyContext(mode="project", project_root=str(manifest.parent)),
+            failure_origin="environment",
+            compiler_authority="project-manifest",
+            compiler_declarations=(CompilerDeclaration("project", f"vyper {spec}", str(manifest)),),
+        )
     return _PoetryCompiler(
-        str(version), CompilerDeclaration("project", f"vyper{specifiers}", str(pyproject.resolve()))
+        str(version), CompilerDeclaration("project", f"vyper{specifiers}", str(manifest))
     )
 
 
 def _poetry_version(specifiers: SpecifierSet) -> Version | None:
     for clause in specifiers:
-        if clause.operator == "==" and not clause.version.endswith(".*"):
+        if clause.operator in {"==", "==="} and not clause.version.endswith(".*"):
             version = Version(clause.version)
-            if specifiers.contains(version, prereleases=True):
+            if specifiers.contains(clause.version, prereleases=True):
                 return version
     matches = tuple(specifiers.filter(KNOWN_VERSIONS, prereleases=True))
     if not specifiers.prereleases:
@@ -3279,6 +3296,8 @@ def _poetry_version(specifiers: SpecifierSet) -> Version | None:
 
 def _poetry_version_clause(clause: str) -> str:
     spec = clause.strip()
+    if spec == "*":
+        return ""
     if spec.startswith("^") or (spec.startswith("~") and not spec.startswith("~=")):
         lower = Version(spec[1:].strip())
         release = lower.release
