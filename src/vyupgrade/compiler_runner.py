@@ -122,15 +122,10 @@ def main() -> None:
 
     if source_validation:
         command = source_validation_command(command, resolved_compiler)
-    capability = SOURCE_EVIDENCE_FORMATS.get(resolved_compiler)
-    release = _RELEASE_PATTERN.match(resolved_compiler)
-    if IMPORT_PROBE_FORMAT in requested and release and tuple(map(int, release.groups())) >= (0, 4, 0):
-        capability = IMPORT_PROBE_FORMAT
+    evidence_format = _requested_evidence_format(resolved_compiler, requested)
     try:
         process = (
-            _run_managed_compiler(
-                command, float(timeout), capability if capability in requested else None
-            )
+            _run_managed_compiler(command, float(timeout), evidence_format)
             if managed and command and command[0] == "vyper"
             else _run_explicit_compiler(command, float(timeout))
         )
@@ -175,6 +170,14 @@ def main() -> None:
             **evidence,
         },
     )
+
+
+def _requested_evidence_format(version: str, requested: list[str]) -> str | None:
+    release = _RELEASE_PATTERN.match(version)
+    if IMPORT_PROBE_FORMAT in requested and release and tuple(map(int, release.groups())) >= (0, 4, 0):
+        return IMPORT_PROBE_FORMAT
+    capability = SOURCE_EVIDENCE_FORMATS.get(version)
+    return capability if capability in requested else None
 
 
 def source_validation_command(command: list[str], resolved_compiler: str | None) -> list[str]:

@@ -214,10 +214,9 @@ def prepare_migrations(
         )
         file_config = replace(config, source_version=source_version, source_ast=None)
         facts = CompilerFacts.from_artifacts(
-            source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None
+            source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None,
+            sibling_imports=sibling_imports.get(request.path.resolve()),
         )
-        if (sibling_binding := sibling_imports.get(request.path.resolve())) is not None:
-            facts = replace(facts, sibling_imports=sibling_binding)
         interface_wildcards = wildcard_plans.get(request.path.resolve())
         if interface_wildcards is None:
             rewrite = apply_rules(request.original, file_config, request.path, compiler_facts=facts)
