@@ -467,6 +467,17 @@ def _replace_shift_builtin(
         for match in re.finditer(r"\bshift\s*\(", current):
             if not span_is_code(mask, match.start(), match.end()):
                 continue
+            before = match.start() - 1
+            while before >= 0 and (current[before].isspace() or not mask[before]):
+                before -= 1
+            if before >= 0 and (
+                current[before] == "."
+                or (
+                    current[before - 2 : before + 1] == "def"
+                    and (before == 2 or current[before - 3].isspace())
+                )
+            ):
+                continue
             close = find_matching(current, current.find("(", match.start()))
             if close is None:
                 continue

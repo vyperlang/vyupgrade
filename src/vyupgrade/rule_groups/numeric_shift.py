@@ -59,13 +59,22 @@ def runtime_shift_replacement(
         return None
     constants = constant_values or {}
     if compiler_types is None:
-        value_type = _integer_expression_type(value_expr, vars_for_line, facts, constants)
-        if value_type not in ("int256", "uint256"):
+        try:
+            value_type = _integer_expression_type(value_expr, vars_for_line, facts, constants)
+            if value_type not in ("int256", "uint256"):
+                return None
+            amount_type = _integer_expression_type(amount_expr, vars_for_line, facts, constants)
+        except RecursionError:
             return None
-        amount_type = _integer_expression_type(amount_expr, vars_for_line, facts, constants)
     else:
+        if compiler_types.constants is None:
+            return None
+        constants = compiler_types.constants
         amount_type = compiler_types.amount
-        value = _inline_integer_constants(value, value_expr, constants)
+        value = (
+            str(compiler_types.folded_value) if compiler_types.folded_value is not None
+            else _inline_integer_constants(value, value_expr, constants)
+        )
     amount = _inline_integer_constants(amount, amount_expr, constants)
     shifted, distance = operator_operand(value), operator_operand(amount)
     if compiler_types is not None:
@@ -90,6 +99,8 @@ def runtime_shift_replacement(
 class ShiftTypes:
     amount: str
     value: str
+    folded_value: int | None
+    constants: dict[str, int] | None
 
 
 @dataclass(frozen=True)
@@ -154,10 +165,18 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
         if not isinstance(row, dict):
             continue
         amount_type, value_type = row.get("amount"), row.get("value")
+        folded_value, constants = row.get("folded_value"), row.get("constants")
         if (
             not isinstance(amount_type, str)
             or INT_TYPE_RE.fullmatch(amount_type) is None
             or value_type not in ("int256", "uint256")
+            or (folded_value is not None and type(folded_value) is not int)
+            or (
+                constants is not None and (
+                    not isinstance(constants, dict)
+                    or not all(isinstance(name, str) and type(value) is int for name, value in constants.items())
+                )
+            )
         ):
             continue
         amount = original.span(call.args[1], source_id=module_span.source_id)
@@ -165,7 +184,7 @@ def compiler_shift_amount_types(context: RuleContext) -> ShiftAmountTypes:
             amount is not None
             and span.start < amount.start < amount.end < span.end
         ):
-            spans[span] = _AmountSite(amount, ShiftTypes(amount_type, value_type))
+            spans[span] = _AmountSite(amount, ShiftTypes(amount_type, value_type, folded_value, constants))
     aligned = aligned_call_arguments(
         context, original, module, module_span.source_id,
         {call: site.span for call, site in spans.items()},
@@ -231,7 +250,7 @@ def _pure_expression(expr: str) -> ast.expr | None:
         return None
     try:
         expression = ast.parse(expr, mode="eval")
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError):
         return None
     for node in ast.walk(expression):
         if isinstance(node, ast.Call) and (
