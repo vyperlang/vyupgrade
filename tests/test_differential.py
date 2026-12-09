@@ -594,22 +594,28 @@ def f(n: uint256, m: uint256) -> bool:
     assert _call(original, "f(uint256,uint256)", 255, 1) == 1
 
 
-def test_shift_keeps_value_constant_width_without_compiler_evidence(tmp_path: Path) -> None:
-    source = """# @version 0.4.1
+@pytest.mark.parametrize(("operands", "expected"), [
+    ("(x if unsafe_add(C, 1 if flag else 0) == 0 else y), k", 10),
+    ("x, (k if unsafe_add(C, 1 if flag else 0) == 0 else 0)", 3),
+])
+def test_shift_keeps_constant_width_without_compiler_evidence(
+    tmp_path: Path, operands: str, expected: int,
+) -> None:
+    source = f"""# @version 0.4.1
 C: constant(uint256) = 255
 
 @external
 @pure
 def f(x: uint256, y: uint256, k: uint8, flag: bool) -> uint256:
-    return shift((x if unsafe_add(C, 1 if flag else 0) == 0 else y), k)
+    return shift({operands})
 """
     entry = _validated_migration(tmp_path, source, "0.4.3")
-    assert "shift((x if unsafe_add(C," in entry.rewrite.source
+    assert f"shift({operands})" in entry.rewrite.source
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
     original = _deploy(entry.path, source, "0.4.1")
     migrated = _deploy(entry.path, entry.rewrite.source, "0.4.3")
     for deployment in (original, migrated):
-        assert _call(deployment, "f(uint256,uint256,uint8,bool)", 3, 5, 1, 1) == 10
+        assert _call(deployment, "f(uint256,uint256,uint8,bool)", 3, 5, 1, 1) == expected
 
 
 def test_shift_amount_conversions_and_signs_preserve_executed_results(tmp_path):
