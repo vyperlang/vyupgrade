@@ -825,6 +825,46 @@ def version() -> String[{len(version)}]:
     ] == [("String[1]", "String[10]")]
 
 
+def test_migrate_legacy_interface_body_in_dependency_closure(tmp_path: Path) -> None:
+    library = tmp_path / "lib"
+    library.mkdir()
+    interface = library / "IToken.vyi"
+    source = "@external\n@view\ndef value() -> uint256:\n    return ...\n"
+    interface.write_text(source)
+    project = tmp_path / "project"
+    project.mkdir()
+    consumer = project / "Consumer.vy"
+    consumer.write_text(
+        """#pragma version 0.4.0
+import IToken
+
+@external
+@view
+def read(token: address) -> uint256:
+    return staticcall IToken(token).value()
+"""
+    )
+    destination = tmp_path / "upgraded"
+    report = tmp_path / "report.json"
+
+    assert main([
+        str(consumer), "--target-version", "0.5.0b1",
+        "--compiler-search-paths", str(library),
+        "--include-dependencies", "--closure-output", str(destination),
+        "--report-json", str(report),
+    ]) == 0
+
+    assert interface.read_text() == source
+    assert (destination / "IToken.vyi").read_text().endswith("    ...\n")
+    files = {Path(file["path"]).name: file for file in json.loads(report.read_text())["files"]}
+    assert files["IToken.vyi"]["role"] == "dependency"
+    assert any(fix["rule"] == "VY128" for fix in files["IToken.vyi"]["fixes"])
+    validation = files["Consumer.vy"]["validation"]
+    assert validation["source_compiler"] == "0.4.0"
+    assert validation["source_compile"] == validation["target_compile"] == "passed"
+    assert validation["abi_equal"] and validation["method_ids_equal"] and validation["storage_layout_equal"]
+
+
 @pytest.mark.parametrize("read_bound", [32, 34])
 def test_widen_named_bound_in_dependency_closure(tmp_path: Path, capsys, read_bound: int) -> None:
     interface = tmp_path / "interfaces" / "IERC20.vyi"

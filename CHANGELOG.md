@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Rewrite legacy `return ...` bodies in `.vyi` interface functions when
+  upgrading across Vyper `0.4.1b1` (`VY128`).
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

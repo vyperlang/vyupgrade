@@ -427,6 +427,24 @@ Release: <https://github.com/vyperlang/vyper/releases/tag/v0.4.1b2>
 
 Release: <https://github.com/vyperlang/vyper/releases/tag/v0.4.1b1>
 
+- A `.vyi` function body must be an ellipsis expression. [#4177](https://github.com/vyperlang/vyper/pull/4177)
+
+  Before:
+
+  ```vyper
+  @external
+  def totalSupply() -> uint256:
+      return ...
+  ```
+
+  After:
+
+  ```vyper
+  @external
+  def totalSupply() -> uint256:
+      ...
+  ```
+
 - `mana` added as an alias for the external-call `gas` kwarg. [#3713](https://github.com/vyperlang/vyper/pull/3713)
 
   Before:

@@ -53,6 +53,50 @@ interface Vault:
     assert any(fix.rule == "VY122" for fix in result.fixes)
 
 
+@pytest.mark.parametrize(
+    ("source_version", "target_version", "suffix", "rewritten"),
+    [
+        ("0.4.0", "0.4.1", ".vyi", True),
+        ("0.4.0", "0.4.0", ".vyi", False),
+        ("0.4.1", "0.5.0b1", ".vyi", False),
+        ("0.4.0", "0.4.1", ".vy", False),
+    ],
+)
+def test_legacy_interface_return_ellipsis(
+    config, source_version: str, target_version: str, suffix: str, rewritten: bool
+) -> None:
+    source = '''@external
+def documented() -> uint256:
+    """Documentation example:
+    return ...
+    """
+    return ... # placeholder
+
+@external
+def inline() -> uint256: return (
+    ...  # keep the grouping and comment
+)
+
+@external
+def canonical() -> uint256: ...
+'''
+    selected = config(
+        source_version=source_version, target_version=target_version, select=frozenset({"VY128"})
+    )
+    path = Path(f"token{suffix}")
+    expected = source
+    if rewritten:
+        expected = source.replace("return ... # placeholder", "... # placeholder").replace(
+            ": return (", ": ("
+        )
+
+    result = apply_rules(source, selected, path)
+
+    assert result.source == expected
+    assert [fix.rule for fix in result.fixes] == (["VY128", "VY128"] if rewritten else [])
+    assert apply_rules(result.source, selected, path).fixes == []
+
+
 def test_interface_default_function_removed_for_0_4_target(config) -> None:
     source = """#pragma version ^0.3.0
 interface PayableReceiver:
