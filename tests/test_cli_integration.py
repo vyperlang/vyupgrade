@@ -1009,16 +1009,42 @@ def __init__():
     assert validation["decision"]["status"] == "passed"
 
 
-def test_real_legacy_source_layout_requires_explicit_waiver(tmp_path: Path) -> None:
-    contract = tmp_path / "Owned.vy"
-    original = """# @version 0.2.4
+@pytest.mark.parametrize(
+    ("original", "source_status", "unavailable_formats"),
+    [
+        pytest.param(
+            """# @version 0.2.4
 
 owner: public(address)
 
 @external
 def __init__():
     self.owner = msg.sender
-"""
+""",
+            "degraded",
+            ["layout"],
+            id="unsupported-layout-format",
+        ),
+        pytest.param(
+            """# @version 0.3.1
+
+a: uint256[100000000000000000000000000000]
+b: uint256[100000000000000000000000000000]
+
+@external
+def f():
+    self.b[1] = self.a[1]
+""",
+            "passed",
+            [],
+            id="rounded-slot-overlaps-array",
+        ),
+    ],
+)
+def test_real_legacy_source_layout_requires_explicit_waiver(
+    tmp_path: Path, original: str, source_status: str, unavailable_formats: list[str]
+) -> None:
+    contract = tmp_path / "Contract.vy"
     contract.write_text(original, encoding="utf-8")
     report = tmp_path / "report.json"
     args = [str(contract), "--write", "--report-json", str(report)]
@@ -1026,8 +1052,8 @@ def __init__():
     assert main(args) == 3
     assert contract.read_text(encoding="utf-8") == original
     validation = json.loads(report.read_text())["files"][0]["validation"]
-    assert validation["source_compile"] == "degraded"
-    assert validation["source_unavailable_formats"] == ["layout"]
+    assert validation["source_compile"] == source_status
+    assert validation["source_unavailable_formats"] == unavailable_formats
     assert validation["source_unavailable_artifacts"] == ["layout"]
     assert validation["abi_equal"] is True
     assert validation["method_ids_equal"] is True

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Allow `--allow-storage-layout-change` to waive an unparseable source layout
+  when ABI and method identifiers were compared.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
