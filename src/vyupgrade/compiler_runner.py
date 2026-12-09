@@ -371,7 +371,7 @@ def _external_calls_0310(compiler_data):
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
     original_shifts = {
-        (node.node_id, node.src)
+        (node.node_id, node.src): node
         for node in original_calls
         if isinstance(node.func, vy_ast.Name)
         and node.func.id == "shift"
@@ -439,11 +439,13 @@ def _external_calls_0310(compiler_data):
 class _ShiftTypes:
     amount: str
     value: str
+    folded_value: int | None
+    constants: dict[str, int] | None
 
 
 def _shift_amount_types_0310(
-    original: set[tuple[int, str]], typed_calls: list[vy_ast.Call],
-) -> dict[str, dict[str, str]]:
+    original: dict[tuple[int, str], vy_ast.Call], typed_calls: list[vy_ast.Call],
+) -> dict[str, dict]:
     from vyper import ast as vy_ast
 
     types = {}
@@ -454,11 +456,39 @@ def _shift_amount_types_0310(
             or node.func.id != "shift"
         ):
             continue
-        value_type = str(node.args[0]._metadata.get("type"))
-        amount = node.args[1]
+        value, amount = node.args
+        value_type = str(value._metadata.get("type"))
         if value_type in {"int256", "uint256"} and _fixed_integer_type_0310(amount):
-            types[node.src] = asdict(_ShiftTypes(str(amount._metadata["type"]), value_type))
+            folded_value = value.value if isinstance(value, vy_ast.Int) else None
+            constants = _shift_folded_constants(original[node.node_id, node.src], node, folded_value)
+            types[node.src] = asdict(
+                _ShiftTypes(str(amount._metadata["type"]), value_type, folded_value, constants)
+            )
     return types
+
+
+def _shift_folded_constants(
+    original: vy_ast.Call, typed: vy_ast.Call, folded_value: int | None,
+) -> dict[str, int] | None:
+    from vyper import ast as vy_ast
+
+    constants = {}
+    operands = zip(original.args, typed.args, strict=True)
+    if folded_value is not None:
+        next(operands)
+    for before, after in operands:
+        original_nodes = {
+            (node.node_id, node.src): node
+            for node in before.get_descendants((vy_ast.Int, vy_ast.Name), include_self=True)
+        }
+        for literal in after.get_descendants(vy_ast.Int, include_self=True):
+            source = original_nodes.get((literal.node_id, literal.src))
+            if isinstance(source, vy_ast.Name):
+                constants[source.id] = literal.value
+            elif not isinstance(source, vy_ast.Int) or source.value != literal.value:
+                # The rewrite can carry a whole folded value or a named integer constant.
+                return None
+    return constants
 
 
 def _fixed_integer_type_0310(node: vy_ast.VyperNode) -> bool:
