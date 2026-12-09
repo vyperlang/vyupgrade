@@ -507,7 +507,10 @@ def folded() -> uint256:
             assert "shift(1, unsafe_sub(n, 1))" not in rewrite.source
 
 
-@pytest.mark.parametrize(("value", "folded"), [("C", 1), ("C + 1", 2), ("1 - 2 + 3", 2)])
+@pytest.mark.parametrize(
+    ("value", "folded"),
+    [("C", 1), ("C + 1", 2), ("1 - 2 + 3", 2), ("uint256_addmod(1, 2, 5)", 3)],
+)
 def test_shift_preserves_compiler_coercion_of_folded_value(
     tmp_path: Path, value: str, folded: int,
 ) -> None:
@@ -545,18 +548,36 @@ def f(x: uint256, n: uint256) -> uint256:
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
 
 
-def test_shift_preserves_an_interface_method_named_shift(tmp_path: Path) -> None:
-    entry = _validated_migration(tmp_path, """# @version 0.3.10
+@pytest.mark.parametrize("separator", ["", "\\\n        "])
+def test_shift_preserves_an_interface_method_named_shift(tmp_path: Path, separator: str) -> None:
+    entry = _validated_migration(tmp_path, f"""# @version 0.3.10
 interface Remote:
     def shift(a: uint256, b: int256) -> uint256: view
 
 @external
 @view
 def f(r: address, x: uint256, k: int256, flag: bool) -> uint256:
-    return Remote(r).shift(x, (k if flag else 1))
+    return Remote(r).{separator}shift(x, (k if flag else 1))
 """, "0.5.0b1")
-    assert "staticcall Remote(r).shift(x, (k if flag else 1))" in entry.rewrite.source
+    assert f"staticcall Remote(r).{separator}shift(x, (k if flag else 1))" in entry.rewrite.source
     assert not any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+
+
+def test_shift_diagnoses_a_folded_operand_without_matching_evidence(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+@external
+@pure
+def f(x: uint256, k: uint256, flag: bool) -> uint256:
+    return shift(bitwise_and(x, x), (k if flag else abs(-2)))
+"""
+    path = tmp_path / "entry.vy"
+    path.write_text(source)
+    config = Config(paths=(path,), target_version="0.5.0b1")
+    request = engine.bounded_migration_request(path, source, config)
+    entry = engine.prepare_migrations([request], config).files[0]
+    assert entry.source_compile.status == "passed"
+    assert "shift((x & x), (k if flag else abs(-2)))" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
 
 
 def test_shift_amount_conversions_and_signs_preserve_executed_results(tmp_path):

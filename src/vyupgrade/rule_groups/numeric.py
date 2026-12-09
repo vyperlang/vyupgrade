@@ -468,7 +468,11 @@ def _replace_shift_builtin(
             if not span_is_code(mask, match.start(), match.end()):
                 continue
             before = match.start() - 1
-            while before >= 0 and (current[before].isspace() or not mask[before]):
+            while before >= 0 and (
+                current[before].isspace()
+                or not mask[before]
+                or (current[before] == "\\" and current[before + 1 : before + 2] in ("\r", "\n"))
+            ):
                 before -= 1
             if before >= 0 and (
                 current[before] == "."

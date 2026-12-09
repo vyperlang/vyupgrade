@@ -54,6 +54,8 @@ def runtime_shift_replacement(
     ``-amount`` would revert, and a ``uint256`` amount of at least ``2**255`` still
     shifts right.
     """
+    if compiler_types is not None and compiler_types.folded_value is not None and "#" not in value:
+        value = str(compiler_types.folded_value)
     value_expr, amount_expr = _pure_expression(value), _pure_expression(amount)
     if value_expr is None or amount_expr is None:
         return None
@@ -71,10 +73,7 @@ def runtime_shift_replacement(
             return None
         constants = compiler_types.constants
         amount_type = compiler_types.amount
-        value = (
-            str(compiler_types.folded_value) if compiler_types.folded_value is not None
-            else _inline_integer_constants(value, value_expr, constants)
-        )
+    value = _inline_integer_constants(value, value_expr, constants)
     amount = _inline_integer_constants(amount, amount_expr, constants)
     shifted, distance = operator_operand(value), operator_operand(amount)
     if compiler_types is not None:
@@ -238,10 +237,21 @@ def _integer_expression_type(
     else:
         inferred = infer_expr_type(ast.unparse(expr), vars_for_line, facts)
         return normalize_type(inferred) if is_integer_type(inferred) else None
-    operand_types = {
-        typ for operand in operands
-        if (typ := _integer_expression_type(operand, vars_for_line, facts, constants)) is not None
-    }
+    operand_types = set()
+    for operand in operands:
+        if isinstance(operand, ast.UnaryOp) and isinstance(operand.op, (ast.UAdd, ast.USub)):
+            literal = operand.operand
+        else:
+            literal = operand
+        if (
+            (isinstance(literal, ast.Constant) and type(literal.value) is int)
+            or (isinstance(literal, ast.Name) and literal.id in constants)
+        ):
+            continue
+        typ = _integer_expression_type(operand, vars_for_line, facts, constants)
+        if typ is None:
+            return None
+        operand_types.add(typ)
     return operand_types.pop() if len(operand_types) == 1 else None
 
 
