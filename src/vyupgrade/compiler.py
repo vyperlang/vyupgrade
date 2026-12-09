@@ -1279,7 +1279,11 @@ def _source_evidence_formats(config: Config) -> tuple[str, ...]:
     formats = []
     call_codes = {"VY040", "VY041", "VYD003", "VY057"}
     selected = (call_codes & config.select) if config.select else call_codes
-    if target >= Version("0.4.0") and selected - config.ignore:
+    shift_codes = {"VY111", "VYD012"}
+    selected_shifts = shift_codes & config.select if config.select else shift_codes
+    if (target >= Version("0.4.0") and selected - config.ignore) or (
+        target >= Version("0.4.2") and selected_shifts - config.ignore
+    ):
         formats.append("external_calls_v1")
     if _wants_interface_ast(config):
         formats.append(INTERFACE_AST_FORMAT)

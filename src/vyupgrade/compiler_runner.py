@@ -14,7 +14,12 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vyper import ast as vy_ast
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
@@ -357,18 +362,27 @@ def _external_calls_0310(compiler_data):
         return {}
     source_sha256sum = hashlib.sha256(source[:-1].encode("utf-8")).hexdigest()
     # The regular semantic phase folds constants, including array bounds.
-    # Only export calls whose ID, full span and method survive that transformation.
+    # Only export calls whose ID, full span and callee survive that transformation.
+    original_calls = compiler_data.vyper_module.get_descendants(vy_ast.Call)
     original = {
         (node.node_id, node.src, node.func.attr)
-        for node in compiler_data.vyper_module.get_descendants(vy_ast.Call)
+        for node in original_calls
         if isinstance(node.func, vy_ast.Attribute)
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
-    if not original:
+    original_shifts = {
+        (node.node_id, node.src): node
+        for node in original_calls
+        if isinstance(node.func, vy_ast.Name)
+        and node.func.id == "shift"
+        and not isinstance(node.args[1], vy_ast.Int)
+    }
+    if not original and not original_shifts:
         return None
     calls = []
     member_calls = []
-    for node in compiler_data.vyper_module_folded.get_descendants(vy_ast.Call):
+    typed_calls = compiler_data.vyper_module_folded.get_descendants(vy_ast.Call)
+    for node in typed_calls:
         callee = node.func
         if (
             not isinstance(callee, vy_ast.Attribute)
@@ -413,7 +427,99 @@ def _external_calls_0310(compiler_data):
                     else None,
                 }
             )
-    return {"source_sha256sum": source_sha256sum, "calls": calls, "member_calls": member_calls}
+    return {
+        "source_sha256sum": source_sha256sum,
+        "calls": calls,
+        "member_calls": member_calls,
+        "shift_amounts": _shift_amount_types_0310(original_shifts, typed_calls),
+    }
+
+
+@dataclass(frozen=True)
+class _ShiftTypes:
+    amount: str
+    value: str
+    folded_value: int | None
+    constants: dict[str, int] | None
+
+
+def _shift_amount_types_0310(
+    original: dict[tuple[int, str], vy_ast.Call], typed_calls: list[vy_ast.Call],
+) -> dict[str, dict]:
+    from vyper import ast as vy_ast
+
+    types = {}
+    for node in typed_calls:
+        if (
+            (node.node_id, node.src) not in original
+            or not isinstance(node.func, vy_ast.Name)
+            or node.func.id != "shift"
+        ):
+            continue
+        value, amount = node.args
+        value_type = str(value._metadata.get("type"))
+        if value_type in {"int256", "uint256"} and _fixed_integer_type_0310(amount):
+            folded_value = value.value if isinstance(value, vy_ast.Int) else None
+            constants = _shift_folded_constants(original[node.node_id, node.src], node, folded_value)
+            types[node.src] = asdict(
+                _ShiftTypes(str(amount._metadata["type"]), value_type, folded_value, constants)
+            )
+    return types
+
+
+def _shift_folded_constants(
+    original: vy_ast.Call, typed: vy_ast.Call, folded_value: int | None,
+) -> dict[str, int] | None:
+    from vyper import ast as vy_ast
+
+    constants = {}
+    operands = zip(original.args, typed.args, strict=True)
+    if folded_value is not None:
+        next(operands)
+    for before, after in operands:
+        original_nodes = {
+            (node.node_id, node.src): node
+            for node in before.get_descendants((vy_ast.Int, vy_ast.Name), include_self=True)
+        }
+        for literal in after.get_descendants(vy_ast.Int, include_self=True):
+            source = original_nodes.get((literal.node_id, literal.src))
+            if isinstance(source, vy_ast.Name):
+                constants[source.id] = literal.value
+            elif not isinstance(source, vy_ast.Int) or source.value != literal.value:
+                # The rewrite can carry a whole folded value or a named integer constant.
+                return None
+    return constants
+
+
+def _fixed_integer_type_0310(node: vy_ast.VyperNode) -> bool:
+    from vyper import ast as vy_ast
+    from vyper.builtins.functions import (
+        Abs, Convert, Len, Max, Min, UnsafeAdd, UnsafeDiv, UnsafeMul, UnsafeSub,
+    )
+    from vyper.semantics.types.primitives import IntegerT
+
+    integer_type = node._metadata.get("type")
+    if not isinstance(integer_type, IntegerT):
+        return False
+    if isinstance(node, vy_ast.Call):
+        callee_type = node.func._metadata.get("type")
+        # These builtins select a common operand type even when all operands
+        # are ambiguous. A cached singleton on the call alone proves too little.
+        if isinstance(callee_type, (Max, Min, UnsafeAdd, UnsafeDiv, UnsafeMul, UnsafeSub)):
+            return any(_fixed_integer_type_0310(arg) for arg in node.args)
+        return isinstance(callee_type, (Abs, Convert, Len))
+    if isinstance(node, vy_ast.IfExp):
+        return _fixed_integer_type_0310(node.body) or _fixed_integer_type_0310(node.orelse)
+    if isinstance(node, vy_ast.UnaryOp):
+        return _fixed_integer_type_0310(node.operand)
+    if isinstance(node, vy_ast.BinOp):
+        return _fixed_integer_type_0310(node.left) or (
+            not isinstance(node.op, (vy_ast.LShift, vy_ast.RShift))
+            and _fixed_integer_type_0310(node.right)
+        )
+    return isinstance(node, (vy_ast.Name, vy_ast.Attribute, vy_ast.Subscript)) and (
+        node._metadata.get("possible_types_from_node_False") == [integer_type]
+    )
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:
