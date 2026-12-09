@@ -466,7 +466,9 @@ def observe_source_imports(
     source_text = snapshot.contents[entry].decode("utf-8")
     project_root = _nearest_project_root(path.parent)
     roots = ((project_root,) if project_root is not None else ()) + snapshot.search_roots
-    search_args = [arg for root in reversed(dict.fromkeys(reversed(roots))) for arg in ("-p", str(root))]
+    # Keep the last occurrence of each root to preserve search precedence.
+    unique_roots = dict.fromkeys(reversed(roots))
+    search_args = [arg for root in reversed(unique_roots) for arg in ("-p", str(root))]
     process = _probe_source_imports(path, config, version, search_args, source_text=source_text)
     if legacy_fallback and process.resolved_compiler == version and process.error_type == "ModuleNotFound":
         version = "0.4.0"

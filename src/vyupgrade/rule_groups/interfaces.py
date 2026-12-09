@@ -1029,10 +1029,11 @@ def _absolute_relative_imports(
     for statement in plain_imports(source):
         module = statement.module
         package, _, name = module.rpartition(".")
+        relative_import = f"from .{package} import {name}"
         line = line_number(source, statement.start)
         if rule_context.is_enabled("VY132") and module in sibling_imports.confirmed:
             alias = statement.alias if statement.alias_name != name else ""
-            after = f"{statement.indent}from .{package} import {name}{alias}"
+            after = f"{statement.indent}{relative_import}{alias}"
             edits.append(TextEdit(statement.start, statement.end, after))
             fixes.append(Fix(
                 "VY132", line, "made a compiler-resolved local import relative",
@@ -1041,7 +1042,7 @@ def _absolute_relative_imports(
         elif module in observed or (nested and not package and module != "math"):
             diagnostics.append(Diagnostic(
                 "VYD015", line,
-                f"review import of {module}; use 'from .{package} import {name}' if it is file-relative",
+                f"review import of {module}; use '{relative_import}' if it is file-relative",
             ))
     return apply_edits(source, edits), fixes, diagnostics
 

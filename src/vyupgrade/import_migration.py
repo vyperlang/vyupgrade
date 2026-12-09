@@ -72,10 +72,11 @@ def plan_sibling_imports(
             importer = Path(binding.importer)
             target = Path(binding.target)
             local = possible.get(importer, {}).get(binding.name, ())
-            if target in local and PurePath(binding.request) == target.relative_to(importer.parent):
-                bindings.setdefault(importer, set()).add(binding.name)
-                if importer.parent not in observation.absolute_roots:
-                    candidates.setdefault(importer, set()).add(binding.name)
+            if target not in local or PurePath(binding.request) != target.relative_to(importer.parent):
+                continue
+            bindings.setdefault(importer, set()).add(binding.name)
+            if importer.parent not in observation.absolute_roots:
+                candidates.setdefault(importer, set()).add(binding.name)
         votes.append(_ConsumerVote(observation.sources, bindings))
 
     agreed = {path: names.copy() for path, names in candidates.items()}
