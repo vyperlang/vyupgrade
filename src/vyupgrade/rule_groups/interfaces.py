@@ -1024,7 +1024,7 @@ def _absolute_relative_imports(
     for match in re.finditer(
         r"^import[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?"
         r"(?=[ \t]*(?:#|\r?$))",
-        source,
+        lone_cr_as_lf(source),
         re.MULTILINE,
     ):
         module = match.group(1)

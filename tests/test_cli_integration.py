@@ -2994,7 +2994,7 @@ def test_real_compiler_zero_bound_dynarray_storage_validates(tmp_path: Path) -> 
     assert contract.read_text().startswith("#pragma version 0.5.0b2\n")
 
 
-@pytest.mark.parametrize("case", ["rewrite", "ignored", "shadowed", "math", "mixed_binding"])
+@pytest.mark.parametrize("case", ["rewrite", "ignored", "shadowed", "math", "mixed_binding", "lone_cr"])
 def test_real_compiler_validates_nested_sibling_import_from_project_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -3005,7 +3005,10 @@ def test_real_compiler_validates_nested_sibling_import_from_project_root(
     module = "math" if case == "math" else "IB"
     import_line = f"import {module} as Policy  # default policy\n"
     interface = interfaces / "IA.vyi"
-    interface.write_text(import_line + "@view\n@external\ndef rate() -> uint256:\n    ...\n")
+    interface_source = import_line + "@view\n@external\ndef rate() -> uint256:\n    ...\n"
+    if case == "lone_cr":
+        interface_source = ("# policy interface\n" + interface_source).replace("\n", "\r")
+    interface.write_bytes(interface_source.encode())
     sibling = interfaces / ("math.vy" if case == "math" else "IB.vyi")
     sibling.write_text(
         "VALUE: constant(uint256) = 1\n" if case == "math"
@@ -3060,19 +3063,25 @@ def test_real_compiler_validates_nested_sibling_import_from_project_root(
         assert lens["validation"]["target_compile"] == "passed"
         expected = "" if case == "shadowed" else "from . "
         assert f"\n{expected}{import_line}" in interface.read_text()
+        if case == "lone_cr":
+            assert f"\r{expected}{import_line}".replace("\n", "\r").encode() in interface.read_bytes()
 
 
 def test_real_compiler_keeps_explicit_root_in_dependency_overlay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
     lib = Path("lib")
     lib.mkdir()
-    Path("Lens.vy").write_text("#pragma version 0.4.3\nfrom lib import A\n")
-    (lib / "A.vy").write_text("import B\n")
+    entry = Path("contracts/Lens.vy")
+    entry.parent.mkdir()
+    entry.write_text("#pragma version 0.4.3\nfrom lib import A\n")
+    (lib / "A.vy").write_text("import B\n@internal\n@pure\ndef value() -> uint256:\n    return B.VALUE\n")
     (lib / "B.vy").write_text("VALUE: constant(uint256) = 1\n")
+    Path("B.vy").write_text("OTHER: constant(uint256) = 2\n")
 
     assert main([
-        "Lens.vy", "--compiler-search-paths", "lib", "--include-dependencies", "--write",
+        str(entry), "B.vy", "--compiler-search-paths", "lib", "--include-dependencies", "--write",
         "--closure-output", "closure", "--target-version", "0.4.3",
     ]) == 0

@@ -2163,13 +2163,14 @@ def _compiler_search_path_args(
 ) -> list[str]:
     if not _supports_search_paths(command):
         return []
-    project_root = _nearest_project_root(path.parent)
-    paths = (*config.compiler_search_paths, *((project_root,) if project_root else ()), *extra_paths)
+    project_paths = (root,) if (root := _nearest_project_root(path.parent)) else ()
     fallback_spec = config.source_version if project_compiler else config.target_version
     version = parse_version(_command_vyper_version(command) or compiler_version_for_spec(fallback_spec))
     if version is not None and version < Version("0.4.0"):
-        paths = (*paths, path.parent)[:1]
+        legacy_root = (*config.compiler_search_paths, *project_paths, *extra_paths, path.parent)[0]
+        return ["-p", str(legacy_root)]
     # The last explicit root has precedence in modern Vyper.
+    paths = (*project_paths, *config.compiler_search_paths, *extra_paths)
     return [
         argument
         for search_path in reversed(dict.fromkeys(reversed(paths)))
