@@ -61,6 +61,8 @@ def runtime_shift_replacement(
         return None
     constants = constant_values or {}
     if compiler_types is None:
+        if any(isinstance(node, ast.Name) and node.id in constants for node in ast.walk(value_expr)):
+            return None
         try:
             value_type = _integer_expression_type(value_expr, vars_for_line, facts, constants)
             if value_type not in ("int256", "uint256"):
@@ -73,7 +75,7 @@ def runtime_shift_replacement(
             return None
         constants = compiler_types.constants
         amount_type = compiler_types.amount
-    value = _inline_integer_constants(value, value_expr, constants)
+        value = _inline_integer_constants(value, value_expr, constants)
     amount = _inline_integer_constants(amount, amount_expr, constants)
     shifted, distance = operator_operand(value), operator_operand(amount)
     if compiler_types is not None:
@@ -215,6 +217,11 @@ def _integer_expression_type(
     expr: ast.expr, vars_for_line: dict[str, str], facts: SourceFacts, constants: dict[str, int],
 ) -> str | None:
     if isinstance(expr, ast.Constant) or (isinstance(expr, ast.Name) and expr.id in constants):
+        return None
+    if (
+        isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+        and expr.func.id not in {"convert", "empty", "min", "max"}
+    ):
         return None
     if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
         return _integer_expression_type(expr.operand, vars_for_line, facts, constants)

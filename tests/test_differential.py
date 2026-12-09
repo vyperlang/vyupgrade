@@ -230,8 +230,8 @@ def f(x: uint256, k: int256) -> uint256:
 
 @external
 @pure
-def zero_distance(x: uint256) -> uint256:
-    return shift(x, empty(int256))
+def zero_distance() -> bool:
+    return shift(1, empty(int256)) > 0
 """
     entry = _validated_migration(tmp_path, source, "0.5.0b1")
     assert "shift(" not in entry.rewrite.source
@@ -242,9 +242,7 @@ def zero_distance(x: uint256) -> uint256:
         x, k = 0xF0, amount + 195
         signature = "f(uint256,int256)"
         assert _call(original, signature, x, k) == _call(migrated, signature, x, k)
-    assert _call(original, "zero_distance(uint256)", 240) == _call(
-        migrated, "zero_distance(uint256)", 240
-    ) == 240
+    assert _call(original, "zero_distance()") == _call(migrated, "zero_distance()") == 1
 
 
 @pytest.mark.parametrize("version", ["0.3.7", "0.3.8", "0.3.9", "0.3.10"])
@@ -697,6 +695,38 @@ def f(x: uint256, k: uint256, flag: bool) -> uint256:
     assert entry.source_compile.status == "passed"
     assert "shift((x & x), (k if flag else abs(-2)))" in entry.rewrite.source
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+
+
+def test_shift_diagnoses_folded_bounds_when_the_amount_is_edited(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+@external
+@pure
+def f(n: uint256, m: uint256) -> bool:
+    return shift(min_value(int256) + max_value(int256) + 2, n if bitwise_and(m, m) != 0 else 0) > 0
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(min_value(int256) + max_value(int256) + 2," in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+    original = _deploy(entry.path, source, "0.3.10")
+    assert _call(original, "f(uint256,uint256)", 255, 1) == 1
+
+
+def test_shift_keeps_value_constant_width_without_compiler_evidence(tmp_path: Path) -> None:
+    source = """# @version 0.4.1
+C: constant(uint256) = 255
+
+@external
+@pure
+def f(x: uint256, y: uint256, k: uint8, flag: bool) -> uint256:
+    return shift((x if unsafe_add(C, 1 if flag else 0) == 0 else y), k)
+"""
+    entry = _validated_migration(tmp_path, source, "0.4.3")
+    assert "shift((x if unsafe_add(C," in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+    original = _deploy(entry.path, source, "0.4.1")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.4.3")
+    for deployment in (original, migrated):
+        assert _call(deployment, "f(uint256,uint256,uint8,bool)", 3, 5, 1, 1) == 10
 
 
 def test_shift_amount_conversions_and_signs_preserve_executed_results(tmp_path):
