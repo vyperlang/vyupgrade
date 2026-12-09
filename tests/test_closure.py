@@ -366,7 +366,7 @@ def test_write_closure_archive_rejects_source_destinations(
         assert output.is_symlink()
 
 
-def test_write_closure_archive_uses_closure_mode_overlay(tmp_path: Path, monkeypatch) -> None:
+def test_write_closure_archive_preserves_project_hierarchy(tmp_path: Path, monkeypatch) -> None:
     sources, search_paths, (entry, dependency, _interface) = _write_closure_fixture(tmp_path)
     captured_relative_paths: dict[Path, Path] = {}
 
@@ -399,4 +399,4 @@ def test_write_closure_archive_uses_closure_mode_overlay(tmp_path: Path, monkeyp
     )
 
     assert result.status == "written"
-    assert captured_relative_paths[dependency.resolve()] == Path("depkg/util.vy")
+    assert captured_relative_paths[dependency.resolve()] == Path("site-packages/depkg/util.vy")

@@ -37,7 +37,7 @@ def passing_compiler(monkeypatch):
         config: Config,
         overlay=None,
     ) -> CompileResult:
-        return CompileResult("passed", artifacts=VALIDATION_ARTIFACTS)
+        return CompileResult("passed", artifacts={**VALIDATION_ARTIFACTS, "bytecode": "0x00"})
 
     monkeypatch.setattr(engine, "compile_source_file", compile_source_file)
     monkeypatch.setattr(engine, "compile_target_source", compile_target_source)

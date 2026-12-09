@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Make compiler-confirmed bare sibling imports explicit for Vyper 0.4.1 and
-  later (`VY132`). Validation no longer treats nested file directories as
-  compiler search roots.
+  later (`VY132`). Modern validation preserves the project hierarchy and
+  configured search-root order. Flat closure exports must agree with the
+  project compile.
 
 ## 0.11.0 - 2026-11-18
 

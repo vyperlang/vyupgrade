@@ -412,13 +412,19 @@ class Config:
 
 
 @dataclass(frozen=True)
+class SiblingImportBindings:
+    confirmed: frozenset[str] = frozenset()
+    contested: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class CompilerFacts:
     """Optional rewrite evidence from one source compilation."""
 
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
-    unambiguous_sibling_imports: frozenset[str] = frozenset()
+    sibling_imports: SiblingImportBindings = SiblingImportBindings()
 
     @classmethod
     def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:

@@ -2994,7 +2994,9 @@ def test_real_compiler_zero_bound_dynarray_storage_validates(tmp_path: Path) -> 
     assert contract.read_text().startswith("#pragma version 0.5.0b2\n")
 
 
-@pytest.mark.parametrize("case", ["rewrite", "ignored", "shadowed", "math", "mixed_binding", "lone_cr"])
+@pytest.mark.parametrize(
+    "case", ["rewrite", "ignored", "shadowed", "math", "mixed_binding", "mixed_math", "lone_cr"],
+)
 def test_real_compiler_validates_nested_sibling_import_from_project_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -3002,20 +3004,20 @@ def test_real_compiler_validates_nested_sibling_import_from_project_root(
     interfaces = Path("contracts/interfaces")
     interfaces.mkdir(parents=True)
     Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
-    module = "math" if case == "math" else "IB"
+    module = "math" if case in {"math", "mixed_math"} else "IB"
     import_line = f"import {module} as Policy  # default policy\n"
     interface = interfaces / "IA.vyi"
     interface_source = import_line + "@view\n@external\ndef rate() -> uint256:\n    ...\n"
     if case == "lone_cr":
         interface_source = ("# policy interface\n" + interface_source).replace("\n", "\r")
     interface.write_bytes(interface_source.encode())
-    sibling = interfaces / ("math.vy" if case == "math" else "IB.vyi")
+    sibling = interfaces / ("math.vy" if module == "math" else "IB.vyi")
     sibling.write_text(
-        "VALUE: constant(uint256) = 1\n" if case == "math"
+        "VALUE: constant(uint256) = 1\n" if module == "math"
         else "@view\n@external\ndef rate() -> uint256:\n    ...\n"
     )
     entry = Path("contracts/Lens.vy")
-    pragma = "0.4.0" if case in {"shadowed", "math"} else "~=0.4.0"
+    pragma = "0.4.0" if case == "shadowed" or module == "math" else "~=0.4.0"
     entry.write_text(
         f"# pragma version {pragma}\n"
         "from interfaces import IA\n"
@@ -3028,6 +3030,8 @@ def test_real_compiler_validates_nested_sibling_import_from_project_root(
         # Vyper normalizes the identifier and loads IA despite the scanner missing the edge.
         other.write_text("#pragma version 0.4.3\nfrom contracts.interfaces import \uff29\uff21\n")
         other.with_name("IB.vyi").write_text("@external\n@view\ndef other_rate() -> uint256:\n    ...\n")
+    elif case == "mixed_math":
+        other.write_text("#pragma version 0.4.3\nfrom contracts.interfaces import IA\n")
     else:
         other.write_text("#pragma version 0.4.3\nfrom ethereum.ercs import IERC20\n")
     report = Path("report.json")
@@ -3043,6 +3047,8 @@ def test_real_compiler_validates_nested_sibling_import_from_project_root(
         args.insert(0, str(shadow))
     elif case == "mixed_binding":
         args.insert(0, str(other.with_name("IB.vyi")))
+    elif case == "mixed_math":
+        args += ["--enable-decimals"]
 
     exit_code = main(args)
     files = json.loads(report.read_text())["files"]
@@ -3061,27 +3067,50 @@ def test_real_compiler_validates_nested_sibling_import_from_project_root(
     else:
         assert exit_code == 0
         assert lens["validation"]["target_compile"] == "passed"
-        expected = "" if case == "shadowed" else "from . "
+        expected = "" if case in {"shadowed", "mixed_math"} else "from . "
         assert f"\n{expected}{import_line}" in interface.read_text()
+        if case == "mixed_math":
+            interface_report = next(file for file in files if Path(file["path"]).name == interface.name)
+            assert any(diag["rule"] == "VYD015" for diag in interface_report["diagnostics"])
         if case == "lone_cr":
             assert f"\r{expected}{import_line}".replace("\n", "\r").encode() in interface.read_bytes()
 
 
+@pytest.mark.parametrize("roots", ["local", "external", "collision"])
 def test_real_compiler_keeps_explicit_root_in_dependency_overlay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], roots: str,
 ) -> None:
-    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
     Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
     lib = Path("lib")
     lib.mkdir()
     entry = Path("contracts/Lens.vy")
     entry.parent.mkdir()
-    entry.write_text("#pragma version 0.4.3\nfrom lib import A\n")
-    (lib / "A.vy").write_text("import B\n@internal\n@pure\ndef value() -> uint256:\n    return B.VALUE\n")
+    entry.write_text("#pragma version 0.4.3\nfrom lib import A\n@external\n@view\ndef value() -> uint256:\n    return A.value()\n")
+    library_imports = "import B\n"
+    value = "B.VALUE"
     (lib / "B.vy").write_text("VALUE: constant(uint256) = 1\n")
     Path("B.vy").write_text("OTHER: constant(uint256) = 2\n")
+    search_paths = ["lib"]
+    if roots != "local":
+        external_root = tmp_path / "ext"
+        external_root.mkdir()
+        (external_root / "C.vy").write_text("VALUE: constant(uint256) = 3\n")
+        search_paths.append("../ext")
+        library_imports += "import C\n"
+        value += " + C.VALUE"
+        if roots == "collision":
+            (lib / "C.vy").write_text("VALUE: constant(uint256) = 4\n")
+    (lib / "A.vy").write_text(f"{library_imports}@internal\n@pure\ndef value() -> uint256:\n    return {value}\n")
 
-    assert main([
-        str(entry), "B.vy", "--compiler-search-paths", "lib", "--include-dependencies", "--write",
-        "--closure-output", "closure", "--target-version", "0.4.3",
-    ]) == 0
+    args = [
+        str(entry), "B.vy", "--include-dependencies", "--target-version", "0.4.3",
+        "--select", "VY132", "--compiler-search-paths", *search_paths,
+    ]
+    assert main([*args, "--check"]) == 0
+    assert main([*args, "--write", "--closure-output", "closure"]) == (4 if roots == "collision" else 0)
+    assert Path("closure").is_dir() == (roots != "collision")
+    if roots == "collision":
+        assert "bytecode differs from the isolated project compile" in capsys.readouterr().err

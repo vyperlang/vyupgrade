@@ -302,7 +302,7 @@ def test_dependency_validation_uses_consumer_root_artifacts(
 
     @contextmanager
     def overlay(_sources, _target_version, _search_paths, *, include_dependencies=False, snapshot=None):
-        assert include_dependencies is True
+        assert include_dependencies is False
         yield object()
 
     def compile_target(path, source, config, overlay):
@@ -354,7 +354,7 @@ def test_dependency_validation_aggregates_multiple_consumer_roots(
 
     @contextmanager
     def overlay(_sources, _target_version, _search_paths, *, include_dependencies=False, snapshot=None):
-        assert include_dependencies is True
+        assert include_dependencies is False
         yield object()
 
     def compile_target(path, source, config, overlay):
@@ -602,7 +602,7 @@ def test_prepare_migrations_skips_interface_split_for_dependencies(
     assert batch.generated == []
 
 
-def test_validate_migrations_threads_closure_mode(monkeypatch, tmp_path: Path) -> None:
+def test_validate_migrations_checks_rewritten_dependencies_in_project_layout(monkeypatch, tmp_path: Path) -> None:
     project_root = tmp_path / "project"
     project = project_root / "main.vy"
     search_path = tmp_path / "site-packages"
@@ -660,7 +660,7 @@ def test_validate_migrations_threads_closure_mode(monkeypatch, tmp_path: Path) -
         )
         if config.include_dependencies:
             target = overlay.paths[dependency.resolve()]
-            assert target == overlay.root / "depkg" / "mod.vy"
+            assert target == overlay.root / "site-packages" / "depkg" / "mod.vy"
             assert target.read_text() == rewritten_dependency
         return CompileResult("passed", artifacts=VALIDATION_ARTIFACTS)
 
@@ -695,7 +695,7 @@ def test_validate_migrations_threads_closure_mode(monkeypatch, tmp_path: Path) -
     engine.validate_migrations(closure_batch, closure_config)
     engine.validate_migrations(default_batch, default_config)
 
-    assert observed_flags == [True, False]
+    assert observed_flags == [False, False]
     assert search_path.resolve() not in observed_search_paths[True]
     assert search_path.resolve() not in observed_search_paths[False]
 

@@ -376,7 +376,6 @@ def _source_compile_path(
         compiler_version_for_spec(source_version) or "0.4.3",
         snapshot.search_roots,
         snapshot=snapshot,
-        include_dependencies=True,
     ) as overlay:
         assert overlay is not None
         compile_config = replace(
@@ -794,7 +793,12 @@ def materialize_target_overlay(
     contents.update({path: source.encode("utf-8") for path, source in resolved_sources.items()})
     paths: dict[Path, Path] = {}
     placed: dict[Path, Path] = {}
-    common = Path(os.path.commonpath([str(snapshot.common_root), *(str(p.parent) for p in contents)]))
+    aliases = {} if include_dependencies else {
+        alias: member
+        for candidate, member in snapshot._import_candidates.items()
+        if member in contents and (alias := Path(os.path.abspath(candidate))) not in contents
+    }
+    common = Path(os.path.commonpath([snapshot.common_root, *(p.parent for p in (*contents, *aliases))]))
     for path, content in contents.items():
         if include_dependencies:
             relative = snapshot.layouts.get(path)
@@ -809,10 +813,14 @@ def materialize_target_overlay(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         paths[path] = target
+    for alias, original in aliases.items():
+        staged = root / alias.relative_to(common)
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.symlink_to(os.path.relpath(paths[original], staged.parent))
     if version is not None and version < Version("0.4.0"):
         staged_search_paths = tuple(sorted({path.parent for path in paths.values()} - {root}))
     elif include_dependencies:
-        staged_search_paths = _flattened_search_roots(root, snapshot.search_roots, paths)
+        staged_search_paths = _flattened_search_roots(root, snapshot, paths)
     else:
         staged_search_paths = _staged_project_roots(snapshot, common, root)
     configured = tuple(path.resolve() for path in search_paths)
@@ -829,10 +837,10 @@ def materialize_target_overlay(
 
 
 def _flattened_search_roots(
-    root: Path, configured: tuple[Path, ...], paths: Mapping[Path, Path],
+    root: Path, snapshot: ImportClosure, paths: Mapping[Path, Path],
 ) -> tuple[Path, ...]:
     staged_roots: list[Path] = []
-    for search_root in configured:
+    for search_root in snapshot.search_roots:
         matching: set[Path] = set()
         for original, staged in paths.items():
             if not original.is_relative_to(search_root):
@@ -841,7 +849,9 @@ def _flattened_search_roots(
             if len(relative) <= len(staged.relative_to(root).parts) and (
                 staged.parts[-len(relative):] == relative
             ):
-                matching.add(staged.parents[len(relative) - 1])
+                staged_root = staged.parents[len(relative) - 1]
+                if staged_root != root or search_root == snapshot.common_root:
+                    matching.add(staged_root)
         staged_roots.extend(sorted(matching))
     return tuple(staged_roots)
 
@@ -1318,11 +1328,9 @@ def _source_evidence_formats(config: Config) -> tuple[str, ...]:
     selected = (call_codes & config.select) if config.select else call_codes
     if target >= Version("0.4.0") and selected - config.ignore:
         formats.append("external_calls_v1")
-    wants_sibling_imports = (
-        target >= Version("0.4.1")
-        and "VY132" not in config.ignore
-        and (not config.select or "VY132" in config.select)
-    )
+    import_codes = {"VY132", "VYD015"}
+    selected_imports = import_codes & config.select if config.select else import_codes
+    wants_sibling_imports = target >= Version("0.4.1") and bool(selected_imports - config.ignore)
     if wants_sibling_imports:
         formats.append(LEGACY_IMPORT_FORMAT)
     if wants_sibling_imports or _wants_interface_ast(config):

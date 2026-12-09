@@ -34,6 +34,7 @@ from .models import (
     FileReport,
     GeneratedFile,
     RewriteResult,
+    SiblingImportBindings,
     ValidationDecision,
     TargetFailureOrigin,
     ValidationAttestation,
@@ -194,7 +195,7 @@ def prepare_migrations(
             config,
         )
     sibling_imports = (
-        _confirmed_sibling_imports(snapshot, compilations) if snapshot is not None else {}
+        _sibling_import_bindings(snapshot, compilations) if snapshot is not None else {}
     )
     files: list[MigrationFile] = []
     for request, attempt, source_version, source_compile in compilations:
@@ -207,7 +208,7 @@ def prepare_migrations(
             source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None
         )
         facts = replace(
-            facts, unambiguous_sibling_imports=sibling_imports.get(request.path.resolve(), frozenset())
+            facts, sibling_imports=sibling_imports.get(request.path.resolve(), SiblingImportBindings())
         )
         interface_wildcards = wildcard_plans.get(request.path.resolve())
         if interface_wildcards is None:
@@ -302,10 +303,10 @@ def prepare_migrations(
     return MigrationBatch(files, generated, snapshot)
 
 
-def _confirmed_sibling_imports(
+def _sibling_import_bindings(
     snapshot: ImportClosure,
     compilations: list[tuple[MigrationRequest, SourceCompileAttempt | None, str | None, CompileResult]],
-) -> dict[Path, frozenset[str]]:
+) -> dict[Path, SiblingImportBindings]:
     candidates: dict[Path, set[str]] = {}
     evidence_by_consumer: dict[Path, dict[Path, set[str]]] = {}
     for request, _, _, result in compilations:
@@ -319,8 +320,9 @@ def _confirmed_sibling_imports(
                 if importer.parent != snapshot.layout_root(importer):
                     candidates.setdefault(importer, set()).add(evidence.name)
         evidence_by_consumer[request.path] = local
+    agreed = {path: names.copy() for path, names in candidates.items()}
     for request, _, _, result in compilations:
-        if not candidates or request.role != "project" or request.path.suffix != ".vy":
+        if not agreed or request.role != "project" or request.path.suffix != ".vy":
             continue
         local = evidence_by_consumer.get(request.path, {})
         observed = result.loaded_sources
@@ -328,9 +330,12 @@ def _confirmed_sibling_imports(
             entry = snapshot.captured_path(request.path)
             assert entry is not None
             observed = snapshot.staged_sources(entry)
-        for importer in candidates.keys() & observed:
-            candidates[importer].intersection_update(local.get(importer, ()))
-    return {path: frozenset(names) for path, names in candidates.items() if names}
+        for importer in agreed.keys() & observed:
+            agreed[importer].intersection_update(local.get(importer, ()))
+    return {
+        path: SiblingImportBindings(frozenset(agreed[path]), frozenset(names - agreed[path]))
+        for path, names in candidates.items()
+    }
 
 
 def _target_scopes(
@@ -405,8 +410,6 @@ def validate_migrations(
         if shared_overlay is not None and config.closure_output is not None:
             retained = stage_retained_closure_inputs(config.closure_output, shared_overlay.root)
             batch.retained_closure_inputs = retained
-            if not retained.files and len(scopes) == 1:
-                shared_overlay = None
         for files, generated, sources, snapshot in scopes:
             _validate_target_scope(
                 files, generated, sources, snapshot, config, has_dependencies, shared_overlay
@@ -435,19 +438,8 @@ def _validate_target_scope(
         sources,
         config.target_version,
         config.compiler_search_paths,
-        include_dependencies=config.include_dependencies,
         snapshot=snapshot,
     ) as overlay:
-        shared_view = None
-        if shared_overlay is not None:
-            assert overlay is not None
-            shared_view = replace(
-                shared_overlay,
-                search_paths=tuple(
-                    shared_overlay.root / path.relative_to(overlay.root)
-                    for path in overlay.search_paths
-                ),
-            )
         for migration in files:
             if migration.report.validation_mode == "consumer-roots":
                 continue
@@ -465,9 +457,9 @@ def _validate_target_scope(
                 config,
                 overlay,
             )
-            if shared_view is not None and migration.path.suffix == ".vy":
+            if shared_overlay is not None and migration.path.suffix == ".vy":
                 _check_shared_target(
-                    migration.path, sources[migration.path], config, target_compile, shared_view
+                    migration.path, sources[migration.path], config, target_compile, shared_overlay
                 )
             migration.target_compile = target_compile
             _record_target_compile(

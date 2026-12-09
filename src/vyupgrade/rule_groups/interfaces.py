@@ -1015,8 +1015,9 @@ def _absolute_relative_imports(
     source = rule_context.source
     path = rule_context.path
     config = rule_context.config
-    sibling_imports = rule_context.compiler_facts.unambiguous_sibling_imports
-    if path is None or (not sibling_imports and not _nested_under_config_path(path, config)):
+    sibling_imports = rule_context.compiler_facts.sibling_imports
+    observed = sibling_imports.confirmed | sibling_imports.contested
+    if path is None or (not observed and not _nested_under_config_path(path, config)):
         return source, [], []
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
@@ -1033,7 +1034,7 @@ def _absolute_relative_imports(
         line = line_number(source, match.start())
         if (
             rule_context.is_enabled("VY132")
-            and module in sibling_imports
+            and module in sibling_imports.confirmed
         ):
             before = match.group()
             edits.append(TextEdit(match.start(), match.start(), "from . "))
@@ -1041,7 +1042,7 @@ def _absolute_relative_imports(
                 "VY132", line, "made a compiler-resolved sibling import relative",
                 before, f"from . {before}",
             ))
-        elif module != "math" or module in sibling_imports:
+        elif module != "math" or module in observed:
             diagnostics.append(Diagnostic(
                 "VYD015", line,
                 "nested module uses bare import; 0.4.1 disallows implicit relative imports, review as 'from . import ...'",
