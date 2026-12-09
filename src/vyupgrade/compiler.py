@@ -51,6 +51,7 @@ from .models import (
 from .source import code_mask
 from .storage_layout import compare_storage_layouts, parse_storage_layout
 from .versions import (
+    KNOWN_VERSIONS,
     MigrationContext,
     VyperVersion,
     compiler_version_for_spec,
@@ -128,7 +129,7 @@ class OverlayLayoutConflictError(ValueError):
 
 
 class ProjectEnvironmentError(ValueError):
-    """The selected project interpreter could not satisfy the compile request."""
+    """The project environment could not satisfy the compile request."""
 
 
 @dataclass
@@ -150,6 +151,28 @@ class CompileResult:
     completion_status: CompletionStatus = "not-started"
     exit_status: ExitStatus = dataclass_field(default_factory=lambda: ExitStatus(None))
     validated_sources: tuple[ContentIdentity, ...] = ()
+
+
+@dataclass(frozen=True)
+class _PoetryCompiler:
+    version: str
+    declaration: CompilerDeclaration
+
+
+@dataclass(frozen=True)
+class _SourceCompilerCommand:
+    arguments: list[str]
+    suppress_warnings: bool
+    poetry_declaration: CompilerDeclaration | None = None
+
+    def attest(self, result: CompileResult) -> CompileResult:
+        if self.poetry_declaration is None:
+            return result
+        return replace(
+            result,
+            compiler_authority="project-manifest",
+            compiler_declarations=(*result.compiler_declarations, self.poetry_declaration),
+        )
 
 
 @dataclass(frozen=True)
@@ -420,16 +443,18 @@ def compile_source_file(path: Path, config: Config, source_version: str | None) 
     if path.suffix != ".vy":
         return CompileResult("skipped")
     with _source_compile_path(path, config) as (staged, compile_config, paths):
-        command, suppress_warnings = _prepare_command(
-            config.source_vyper, source_version or infer_pragma(staged.read_text()), config.source_python
-        )
+        prepared = _prepare_source_command(path, staged, config, source_version)
+        if isinstance(prepared, CompileResult):
+            return prepared
         result = _run_compile_with_formats(
-            command, staged, compile_config, SOURCE_FORMATS, (), suppress_warnings,
+            prepared.arguments, staged, compile_config, SOURCE_FORMATS, (),
+            prepared.suppress_warnings,
             project_compiler=True, allow_format_retries=False, environment_path=path,
         )
+        result = prepared.attest(result)
         if config.source_vyper and _needs_public_error_evidence(result, config):
             result = _add_explicit_error_evidence(
-                result, command, staged, path, compile_config, suppress_warnings
+                result, prepared.arguments, staged, path, compile_config, prepared.suppress_warnings
             )
         evidence = (result.artifacts or {}).get(INTERFACE_AST_FORMAT)
         if isinstance(evidence, dict):
@@ -1229,27 +1254,28 @@ def compile_source_ast(path: Path, config: Config, source_version: str | None) -
     if path.suffix != ".vy":
         return CompileResult("skipped")
     with _source_compile_path(path, config) as (staged, compile_config, paths):
-        command, suppress_warnings = _prepare_command(
-            config.source_vyper, source_version or infer_pragma(staged.read_text()), config.source_python
-        )
+        prepared = _prepare_source_command(path, staged, config, source_version)
+        if isinstance(prepared, CompileResult):
+            return prepared
         result: CompileResult | None = None
         formats = ("annotated_ast", "ast")
-        if _command_vyper_version(command) == "0.3.10" and not _project_declares_vyper(
+        if _command_vyper_version(prepared.arguments) == "0.3.10" and not _project_declares_vyper(
             _nearest_pyproject(path.parent)
         ):
             formats = ("ast",)  # This exact managed compiler only exposes a raw AST.
         for output_format in formats:
             result = _run_compile_with_formats(
-                command,
+                prepared.arguments,
                 staged,
                 compile_config,
                 (output_format,),
                 (),
-                suppress_warnings,
+                prepared.suppress_warnings,
                 allow_unsupported_formats=True,
                 project_compiler=True,
                 environment_path=path,
             )
+            result = prepared.attest(result)
             artifact = (result.artifacts or {}).get(output_format)
             if result.status == "passed" and isinstance(artifact, dict):
                 facts = {**(result.artifacts or {}), "ast": artifact}
@@ -1740,6 +1766,28 @@ def _abi_input_types(entry: dict[str, object]) -> str:
     )
 
 
+def _prepare_source_command(
+    path: Path, staged: Path, config: Config, source_version: str | None
+) -> _SourceCompilerCommand | CompileResult:
+    source_spec = source_version or config.source_version or infer_pragma(
+        staged.read_text(encoding="utf-8")
+    )
+    if not config.source_vyper and source_spec is None:
+        poetry = _poetry_compiler(_nearest_pyproject(path.parent))
+        if isinstance(poetry, CompileResult):
+            return poetry
+        if poetry is not None:
+            return _SourceCompilerCommand(
+                _compiler_command(None, poetry.version, config.source_python),
+                _supports_warning_policy(poetry.version),
+                poetry.declaration,
+            )
+    command, suppress_warnings = _prepare_command(
+        config.source_vyper, source_spec, config.source_python
+    )
+    return _SourceCompilerCommand(command, suppress_warnings)
+
+
 def _prepare_command(
     explicit: str | None, version: str | None, python: str | None
 ) -> tuple[list[str], bool]:
@@ -1750,7 +1798,7 @@ def _prepare_command(
 def _compiler_command(explicit: str | None, version: str | None, python: str | None) -> list[str]:
     if explicit:
         return [explicit]
-    normalized = _normalize_version(version) or "0.4.3"
+    normalized = version or "0.4.3"
     python = python or _default_python(normalized)
     command = [
         _uv_bin(),
@@ -3184,6 +3232,104 @@ def _project_declares_vyper(
     marker_environment: Mapping[str, str] | None = None,
 ) -> bool:
     return pyproject is not None and bool(_project_vyper_specs(pyproject, marker_environment))
+
+
+def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | CompileResult | None:
+    if pyproject is None:
+        return None
+    match _project_data(pyproject):
+        case {"tool": {"poetry": {"dependencies": {} as dependencies}}}:
+            dependency = next(
+                (
+                    value
+                    for name, value in dependencies.items()
+                    if _normalized_dependency_name(name) == "vyper"
+                ),
+                None,
+            )
+        case _:
+            return None
+    match dependency:
+        case {"version": raw_spec} as entry if len(entry) == 1:
+            pass
+        case None | list() | dict():
+            return None
+        case raw_spec:
+            pass
+    if _project_has_vyper_requirement(pyproject):
+        return None
+    manifest = pyproject.resolve()
+    declaration = CompilerDeclaration("project", f"vyper {raw_spec}", str(manifest))
+    try:
+        match raw_spec:
+            case str(spec):
+                specifiers = _poetry_specifiers(spec)
+            case _:
+                raise InvalidSpecifier("expected a version constraint string")
+        version = _poetry_version(specifiers)
+        if version is None:
+            raise ProjectEnvironmentError("no known Vyper release matches")
+        base = version.base_version
+        full_base = base + ".0" * max(0, 3 - len(version.release))
+        if parse_version(full_base) is None:
+            raise ProjectEnvironmentError(f"unsupported Vyper version {version}")
+        version_pin = full_base + str(version).removeprefix(base)
+    except (InvalidVersion, InvalidSpecifier, ProjectEnvironmentError) as exc:
+        return CompileResult(
+            "failed",
+            stderr=f"{manifest}: Poetry Vyper requirement {raw_spec!r}: {exc}",
+            dependency_context=DependencyContext(mode="project", project_root=str(manifest.parent)),
+            failure_origin="environment",
+            compiler_authority="project-manifest",
+            compiler_declarations=(declaration,),
+        )
+    return _PoetryCompiler(version_pin, declaration)
+
+
+def _poetry_version(specifiers: SpecifierSet) -> Version | None:
+    for clause in specifiers:
+        if clause.operator in {"==", "==="} and not clause.version.endswith(".*"):
+            version = Version(clause.version)
+            if specifiers.contains(clause.version, prereleases=True):
+                return version
+    matches = tuple(specifiers.filter(KNOWN_VERSIONS, prereleases=True))
+    prerelease_requested = any(
+        clause.operator != "!="
+        and not clause.version.endswith(".*")
+        and Version(clause.version).is_prerelease
+        for clause in specifiers
+    )
+    if not prerelease_requested:
+        matches = tuple(version for version in matches if not version.is_prerelease) or matches
+    return max(matches, default=None)
+
+
+def _poetry_specifiers(spec: str) -> SpecifierSet:
+    clauses = tuple(part.strip() for part in spec.strip().rstrip(",").split(","))
+    if not all(clauses):
+        raise InvalidSpecifier("expected a version constraint in each clause")
+    return SpecifierSet(",".join(_poetry_version_clause(clause) for clause in clauses))
+
+
+def _poetry_version_clause(spec: str) -> str:
+    if spec == "*":
+        return ""
+    if spec.startswith("^") or (spec.startswith("~") and not spec.startswith("~=")):
+        lower = Version(spec[1:].strip())
+        release = lower.release
+        if spec.startswith("^"):
+            index = next((i for i, part in enumerate(release) if part), len(release) - 1)
+        else:
+            index = min(1, len(release) - 1)
+        upper = ".".join(map(str, (*release[:index], release[index] + 1)))
+        return f">={lower},<{upper}"
+    if spec.startswith("==="):
+        return f"==={Version(spec[3:])}"
+    if spec.startswith("=") and not spec.startswith("=="):
+        spec = f"={spec}"
+    elif spec[:1].isdigit() or spec.startswith(("v", "V")):
+        spec = f"=={spec}"
+    return spec
 
 
 def _project_dependency_selection(

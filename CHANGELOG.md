@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Use the Poetry Vyper requirement to choose the source compiler for files
+  without a pragma when no source version or compiler is supplied.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
