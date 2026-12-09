@@ -6,6 +6,7 @@ import os
 import signal
 import shutil
 import subprocess
+import tomllib
 import zipfile
 import sys
 from pathlib import Path
@@ -2367,7 +2368,7 @@ value: public(uint256)
         ('vyper = "0.4"', "0.4.0", "", ()),
         ('vyper = "*"', "0.4.3", "", ()),
         ('vyper = ">=0.4.0, ==0.4.1b4"', "0.4.1b4", "", ()),
-        ('vyper = "===0.4.1b4"', "0.4.1b4", "", ()),
+        ('vyper = ">=0.4.0, ===0.4.1-beta.4"', "0.4.1b4", "", ()),
         ('vyper = "0.3.10"', "0.3.9", 'source-version = "0.3.9"\n', ()),
         ('vyper = "0.3.10"', "0.3.9", "", ("--source-version", ">=0.3.9,<0.5")),
         ('vyper = "==0.3.10, !=0.3.10"', None, "", ()),
@@ -2414,10 +2415,17 @@ def test_real_poetry_compiler_validates_source_without_pragma(
     assert validation["source_compiler"] == expected
     from_poetry = not (config_version or args)
     assert source["authority_rule"] == ("project-manifest" if from_poetry else "default")
-    declared_paths = [
-        entry["path"] for entry in source["declared_spec"]["compiler_declarations"]
-    ]
-    assert declared_paths == ([str(manifest)] if from_poetry else [])
+    declarations = source["declared_spec"]["compiler_declarations"]
+    if from_poetry:
+        requirement = next(iter(tomllib.loads(dependency).values()))
+        match requirement:
+            case {"version": version}:
+                requirement = version
+        assert [(entry["path"], entry["value"]) for entry in declarations] == [
+            (str(manifest), f"vyper {requirement}")
+        ]
+    else:
+        assert not declarations
     if expected is None:
         assert source["failure_origin"] == "environment"
         assert source["compiler_started"] is False

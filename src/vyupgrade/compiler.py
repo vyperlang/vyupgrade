@@ -3323,6 +3323,8 @@ def _poetry_version_clause(spec: str) -> str:
             index = min(1, len(release) - 1)
         upper = ".".join(map(str, (*release[:index], release[index] + 1)))
         return f">={lower},<{upper}"
+    if spec.startswith("==="):
+        return f"==={Version(spec[3:])}"
     if spec.startswith("=") and not spec.startswith("=="):
         spec = f"={spec}"
     elif spec[:1].isdigit() or spec.startswith(("v", "V")):
