@@ -61,10 +61,10 @@ def runtime_shift_replacement(
         return None
     constants = constant_values or {}
     if compiler_types is None:
-        declared_constants = facts.module_constant_names.union(constants)
+        declared_constants = facts.module_integer_constant_names.union(constants)
         if (
             any(isinstance(node, ast.Name) and node.id in declared_constants for node in ast.walk(value_expr))
-            or not _constants_in_shift_arithmetic(amount_expr, constants)
+            or not _constants_in_shift_arithmetic(amount_expr, declared_constants, constants)
         ):
             return None
         try:
@@ -217,15 +217,19 @@ def _inline_integer_constants(expr: str, tree: ast.expr, constants: dict[str, in
     return apply_edits(expr, edits)
 
 
-def _constants_in_shift_arithmetic(expr: ast.expr, constants: dict[str, int]) -> bool:
+def _constants_in_shift_arithmetic(
+    expr: ast.expr, declared_constants: frozenset[str], constants: dict[str, int],
+) -> bool:
     arithmetic = [expr]
     allowed = set()
     for node in arithmetic:
         if isinstance(node, ast.Name):
             allowed.add(node)
-        elif isinstance(node, ast.BinOp):
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (
+            ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod,
+        )):
             arithmetic.extend((node.left, node.right))
-        elif isinstance(node, ast.UnaryOp):
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
             arithmetic.append(node.operand)
         elif (
             isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -233,8 +237,9 @@ def _constants_in_shift_arithmetic(expr: ast.expr, constants: dict[str, int]) ->
         ):
             allowed.add(node.args[0])
     return all(
-        node in allowed for node in ast.walk(expr)
-        if isinstance(node, ast.Name) and node.id in constants
+        node in allowed and node.id in constants
+        for node in ast.walk(expr)
+        if isinstance(node, ast.Name) and node.id in declared_constants
     )
 
 

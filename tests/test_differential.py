@@ -635,6 +635,60 @@ def f(k: uint8, m: uint256) -> bool:
     assert _call(original, "f(uint8,uint256)", 255, 1) == 1
 
 
+
+def test_shift_diagnoses_inverted_constant_without_compiler_evidence(tmp_path: Path) -> None:
+    source = """# @version 0.4.1
+C: constant(uint256) = 0
+
+@external
+@pure
+def f(x: uint256, k: uint256) -> uint256:
+    return shift(x, k >> (~C))
+"""
+    entry = _validated_migration(tmp_path, source, "0.4.3")
+    assert "shift(x, k >> (~C))" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+    original = _deploy(entry.path, source, "0.4.1")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.4.3")
+    for deployment in (original, migrated):
+        assert _call(deployment, "f(uint256,uint256)", 3, 5) == 3
+
+
+
+def test_shift_diagnoses_constant_in_nested_shift_distance(tmp_path: Path) -> None:
+    source = """# @version 0.4.1
+C: constant(uint256) = 255
+
+@external
+@pure
+def f(x: uint256, k: uint256, flag: bool) -> uint256:
+    return shift(x, k << (C + (1 if flag else 0)))
+"""
+    entry = _validated_migration(tmp_path, source, "0.4.3")
+    assert "shift(x, k << (C + (1 if flag else 0)))" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+    original = _deploy(entry.path, source, "0.4.1")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.4.3")
+    for deployment in (original, migrated):
+        assert _call(deployment, "f(uint256,uint256,bool)", 3, 5, 1) == 3
+
+
+def test_shift_diagnoses_unevaluated_constant_in_amount_condition(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+C: constant(uint256) = min(255, 256)
+
+@external
+@pure
+def f(x: uint256, k: uint8, flag: bool) -> uint256:
+    return shift(x, k if unsafe_add(C, 1 if flag and bitwise_and(x, x) > 0 else 0) == 0 else 0)
+"""
+    entry = _validated_migration(tmp_path, source, "0.4.3")
+    assert "shift(x, k if unsafe_add(C, 1 if flag and (x & x) > 0 else 0) == 0 else 0)" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+    original = _deploy(entry.path, source, "0.3.10")
+    assert _call(original, "f(uint256,uint8,bool)", 3, 1, 1) == 6
+
+
 def test_shift_does_not_infer_a_bare_name_from_storage(tmp_path: Path) -> None:
     source = """# @version 0.4.1
 k: uint8
