@@ -86,10 +86,11 @@ shift, and numeric conversion rules use the same lookup. A rule can consult
 
 | Source compiler | Evidence | Use |
 | --- | --- | --- |
+| Managed Vyper 0.2.15 | Folded, type-checked constant-range loops and shift calls | Bounded shift products with an originally unsigned loop index |
 | Managed Vyper 0.3.10 | Folded, type-checked call sites joined to the original syntax tree by node ID, span and callee | Call mode, discarded return type, native array members, and runtime shift operand types |
 | Managed Vyper 0.4.3 | Annotated syntax trees for the compiled roots and imported modules, matched to the captured files by overlay path and source digest | Exceeded interface return bounds and call sites in the captured closure |
 | Vyper 0.5.0a3 and 0.5.0b1 | Public annotated syntax tree, including imported Vyper declarations | Ordered field names for a positional custom error when targeting 0.5.0b2 or later |
-| Other source versions, explicit 0.3.10 executables, or missing optional evidence | Current-source bindings and existing migration rules | Local rewrites and diagnostics for unresolved cases |
+| Other source versions, explicit 0.2.15 or 0.3.10 executables, or missing optional evidence | Current-source bindings and existing migration rules | Local rewrites and diagnostics for unresolved cases |
 
 The managed worker obtains optional metadata from the same compiler object
 used for the required source compile. It records the required result first.
@@ -142,6 +143,13 @@ through VY110 bitwise edits outside the shift call. VY100 and VY101 run afterwar
 so newly inserted math imports do not affect alignment. A nested shift rewrite can
 carry the outer call's type forward when the amount is unchanged. The
 rewrite checks both operands for side effects before emitting shift operators.
+
+Vyper 0.2.15 can infer an unsigned loop counter from a constant range
+whose migrated annotation is signed. For a shift by a checked product
+of that counter and a literal, VY111 uses the analyzed range bound to
+prove that the product is nonnegative and fits the original conversion.
+It then emits one unsigned left shift before the loop annotation changes the
+arithmetic's type. Each operand is evaluated once.
 
 `VYD025` flags an interface edit that could turn a read-only external call
 into a state-changing call, reject a previously permitted call, or make an

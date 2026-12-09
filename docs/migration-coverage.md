@@ -166,7 +166,12 @@ modern Python interpreter.
   shifts right instead of reverting, and a `uint256` amount of at least `2**255`
   also shifts right. The conditional evaluates the amount twice and before the
   shifted value, so `VYD012` flags runtime shifts whose operands make calls other
-  than pure builtins such as `convert`. Managed Vyper 0.3.10 compilation also
+  than pure builtins such as `convert`. For Vyper 0.2.15, the compiler's
+  analyzed range can prove that an unsigned loop counter times a literal fits
+  inside its checked conversion to `int128`. VY111 can then emit a single
+  left shift, evaluating the shifted value once even if it reads an external
+  contract. This evidence is available when source compilation succeeds
+  without storage layout. Managed Vyper 0.3.10 compilation also
   supplies types for runtime expressions such as `unsafe_sub(k, 195)` when the
   call and its bindings can be matched to the original source. Unresolved operand
   types still get `VYD012`. The rewrite retains checked conversions and

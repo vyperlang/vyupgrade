@@ -2010,7 +2010,8 @@ def _run_compile_with_formats(
         exit_status=process.exit_status,
         validated_sources=process.validated_sources,
     )
-    if result.status == "passed" and isinstance(process.rewrite_evidence, dict):
+    legacy_layout_only = result.resolved_compiler == "0.2.15" and unavailable_formats == ("layout",)
+    if (result.status == "passed" or legacy_layout_only) and isinstance(process.rewrite_evidence, dict):
         for name in requested_evidence:
             evidence = process.rewrite_evidence.get(name)
             if not isinstance(evidence, dict):
