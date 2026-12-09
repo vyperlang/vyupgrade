@@ -172,9 +172,11 @@ modern Python interpreter.
   types still get `VYD012`, including `len()` amounts when compiler type evidence
   is unavailable. The rewrite retains checked conversions and
   arithmetic in the amount; it does not infer a runtime sign from an assignment
-  beginning with a minus. Integer constants in runtime amounts are emitted as
-  values to preserve legacy constant coercion. Constant amounts also dispatch on their signed word,
-  and conditional shifted values keep their grouping.
+  beginning with a minus. The compiler-backed rewrite preserves folded
+  integer constants. Without that evidence, substitution is limited to
+  evaluated constants in supported arithmetic and direct casts. Constant
+  amounts dispatch on their signed word, and conditional shifted values keep
+  their grouping.
 - `raw_create()` added: no-op. This is new deployment syntax, not a required
   migration.
 - File-level nonreentrancy pragma, `@reentrant`, and
