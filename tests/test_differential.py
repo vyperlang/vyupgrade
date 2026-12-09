@@ -618,6 +618,42 @@ def f(x: uint256, y: uint256, k: uint8, flag: bool) -> uint256:
         assert _call(deployment, "f(uint256,uint256,uint8,bool)", 3, 5, 1, 1) == expected
 
 
+
+def test_shift_diagnoses_unevaluated_constant_after_amount_edit(tmp_path: Path) -> None:
+    source = """# @version 0.3.10
+C: constant(int256) = min(1, 2)
+
+@external
+@pure
+def f(k: uint8, m: uint256) -> bool:
+    return shift(C, k if bitwise_and(m, m) != 0 else 0) > 0
+"""
+    entry = _validated_migration(tmp_path, source, "0.5.0b1")
+    assert "shift(C, k if (m & m) != 0 else 0)" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+    original = _deploy(entry.path, source, "0.3.10")
+    assert _call(original, "f(uint8,uint256)", 255, 1) == 1
+
+
+def test_shift_does_not_infer_a_bare_name_from_storage(tmp_path: Path) -> None:
+    source = """# @version 0.4.1
+k: uint8
+
+@external
+@pure
+def f(x: uint256, n: uint256, flag: bool) -> uint256:
+    (k): uint256 = n
+    return shift(x, (k if flag else 0))
+"""
+    entry = _validated_migration(tmp_path, source, "0.4.3")
+    assert "shift(x, (k if flag else 0))" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
+    original = _deploy(entry.path, source, "0.4.1")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.4.3")
+    for deployment in (original, migrated):
+        assert _call(deployment, "f(uint256,uint256,bool)", 4, 2**256 - 1, 1) == 2
+
+
 def test_shift_amount_conversions_and_signs_preserve_executed_results(tmp_path):
     deployments = _migration_pair(tmp_path, """# @version 0.3.10
 @external

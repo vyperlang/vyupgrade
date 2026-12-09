@@ -61,8 +61,9 @@ def runtime_shift_replacement(
         return None
     constants = constant_values or {}
     if compiler_types is None:
+        declared_constants = facts.module_constant_names.union(constants)
         if (
-            any(isinstance(node, ast.Name) and node.id in constants for node in ast.walk(value_expr))
+            any(isinstance(node, ast.Name) and node.id in declared_constants for node in ast.walk(value_expr))
             or not _constants_in_shift_arithmetic(amount_expr, constants)
         ):
             return None
