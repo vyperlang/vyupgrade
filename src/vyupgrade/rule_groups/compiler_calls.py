@@ -175,28 +175,38 @@ class _Program:
     aliases: dict[str, str]
 
 
-def integer_call_division_offsets(context: RuleContext) -> frozenset[int]:
+@dataclass(frozen=True)
+class DivisionOffsets:
+    integer: frozenset[int]
+    erased: frozenset[int]
+
+
+def compiler_division_offsets(context: RuleContext) -> DivisionOffsets | None:
     source = context.original_source
     facts = context.compiler_facts
     evidence = facts.external_calls or {}
-    divisions = evidence.get("integer_call_divisions")
-    if source is None or facts.ast is None or not isinstance(divisions, list) or not divisions:
-        return frozenset()
-    if any(type(node_id) is not int for node_id in divisions):
-        return frozenset()
+    integer = evidence.get("integer_divisions")
+    erased = evidence.get("erased_divisions")
+    if (
+        source is None or facts.ast is None
+        or not isinstance(integer, list) or not isinstance(erased, list)
+        or any(type(node_id) is not int for node_id in (*integer, *erased))
+    ):
+        return None
     compiler_source = CompilerSource(source)
     if not compiler_source.matches_digest(evidence.get("source_sha256sum")):
-        return frozenset()
+        return None
     module = root_ast(facts.ast)
     module_span = node_span(module)
     if module_span is None:
-        return frozenset()
+        return None
 
-    candidates = set(divisions)
+    proven, missing = set(integer), set(erased)
     mask = code_mask(source)
-    offsets: set[int] = set()
+    offsets: dict[int, int] = {}
     for node in iter_nodes(module, "BinOp"):
-        if node["node_id"] not in candidates:
+        node_id = node["node_id"]
+        if node_id not in proven and node_id not in missing:
             continue
         # Vyper 0.3.10's raw span can omit the sign of a negative literal.
         # The slash is still between the raw operand spans.
@@ -216,8 +226,11 @@ def integer_call_division_offsets(context: RuleContext) -> frozenset[int]:
             if source[offset] == "/" and mask[offset]
         ]
         if len(operators) == 1:
-            offsets.add(operators[0])
-    return frozenset(offsets)
+            offsets[node_id] = operators[0]
+    return DivisionOffsets(
+        frozenset(offsets[k] for k in proven if k in offsets),
+        frozenset(offsets[k] for k in missing if k in offsets),
+    )
 
 
 def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]] | None:
@@ -250,11 +263,11 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
     if not _same_import_bindings(original, current, context.prior_fixes):
         return None
     before = parse_source_facts(context.original_source)
-    divisions = (
-        integer_call_division_offsets(context)
-        if any(fix.rule == "VY050" for fix in context.prior_fixes)
-        else frozenset()
+    division_facts = (
+        compiler_division_offsets(context) if any(fix.rule == "VY050" for fix in context.prior_fixes)
+        else None
     )
+    divisions = division_facts.integer if division_facts is not None else frozenset()
     module_body = module["body"]
     renames = _identifier_renames(context, module_body, before)
     aliases = dict(renames)

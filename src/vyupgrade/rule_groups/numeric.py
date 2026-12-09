@@ -28,7 +28,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .compiler_calls import integer_call_division_offsets
+from .compiler_calls import compiler_division_offsets
 from .numeric_shift import constant_shift_replacement, runtime_shift_replacement
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
@@ -42,13 +42,25 @@ def _record_integer_division(plan: RuleEdits, source: str, offset: int) -> None:
     )
 
 
-def plan_integer_call_divisions(context: RuleContext) -> RuleEdits:
+def plan_compiler_divisions(context: RuleContext) -> RuleEdits:
     source = context.source
-    if not context.is_enabled("VY050") or source != context.original_source:
-        return RuleEdits()
     plan = RuleEdits()
-    for offset in sorted(integer_call_division_offsets(context)):
-        _record_integer_division(plan, source, offset)
+    if source != context.original_source or not context.any_enabled({"VY050", "VYD004"}):
+        return plan
+    offsets = compiler_division_offsets(context)
+    if offsets is None:
+        return plan
+    if context.is_enabled("VY050"):
+        for offset in sorted(offsets.integer):
+            _record_integer_division(plan, source, offset)
+    if context.is_enabled("VYD004"):
+        for line in sorted({line_number(source, offset) for offset in offsets.erased}):
+            plan.diagnostics.append(
+                Diagnostic(
+                    "VYD004", line,
+                    "source compiler erased a quotient before typing it. Check the / operands",
+                )
+            )
     return plan
 
 
@@ -56,6 +68,11 @@ def _integer_division(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
+    if (
+        not any(fix.rule == "VY125" for fix in rule_context.prior_fixes)
+        and compiler_division_offsets(rule_context) is not None
+    ):
+        return source, [], []
     facts = rule_context.facts
     plan = RuleEdits()
     mask = rule_context.code_mask

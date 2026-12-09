@@ -288,7 +288,8 @@ def test_malformed_optional_call_records_defer_to_fallback(key, bad):
 
 def test_malformed_division_evidence_preserves_compiler_call_rewrites():
     evidence = branch_evidence()
-    evidence.external_calls["integer_call_divisions"] = [{}]
+    evidence.external_calls["integer_divisions"] = [{}]
+    evidence.external_calls["erased_divisions"] = []
     migration = apply_rules(SOURCE, Config(paths=()), compiler_facts=evidence)
     assert "return staticcall oracle.probe()" in migration.source
     assert "return extcall oracle.probe()" in migration.source

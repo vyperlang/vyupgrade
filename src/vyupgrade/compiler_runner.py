@@ -15,12 +15,11 @@ import sys
 import tempfile
 import traceback
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from vyper import ast as vy_ast
     from vyper.compiler.phases import CompilerData
 
@@ -372,8 +371,8 @@ def _external_calls_0310(compiler_data):
         if isinstance(node.func, vy_ast.Attribute)
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
-    divisions = _integer_call_divisions(compiler_data)
-    if not original and not divisions:
+    divisions = _division_ids(compiler_data)
+    if not original and not divisions.integer and not divisions.erased:
         return None
     calls = []
     member_calls = []
@@ -426,38 +425,24 @@ def _external_calls_0310(compiler_data):
         "source_sha256sum": source_sha256sum,
         "calls": calls,
         "member_calls": member_calls,
-        "integer_call_divisions": divisions,
+        "integer_divisions": divisions.integer,
+        "erased_divisions": divisions.erased,
     }
+
+
+@dataclass(frozen=True)
+class _DivisionIds:
+    integer: list[int]
+    erased: list[int]
 
 
 class _DivisionFold:
     def __init__(self, module: vy_ast.Module, candidates: dict[int, str]) -> None:
         self.module = module
         self.candidates = candidates
-        self.integers: set[int] = set()
+        self.integer: set[int] = set()
         self.get_children = module.get_children
-
-    def get_descendants(
-        self,
-        node_type: type[vy_ast.VyperNode] | tuple[type[vy_ast.VyperNode], ...],
-        filters: dict[str, str] | None = None,
-        *,
-        reverse: bool = False,
-    ) -> list[vy_ast.VyperNode]:
-        from vyper import ast as vy_ast
-
-        nodes = self.module.get_descendants(node_type, filters, reverse=reverse)
-        if node_type is not vy_ast.Subscript:
-            return nodes
-        # Literal-list indexing can erase expressions before semantic analysis.
-        return [
-            node for node in nodes
-            if not isinstance(node.value, vy_ast.List)
-            or all(
-                self.candidates.get(child.node_id) != child.src
-                for child in node.value.get_descendants(vy_ast.BinOp)
-            )
-        ]
+        self.get_descendants = module.get_descendants
 
     def replace_in_tree(self, old: vy_ast.VyperNode, new: vy_ast.VyperNode) -> None:
         from vyper import ast as vy_ast
@@ -469,15 +454,28 @@ class _DivisionFold:
             and isinstance(old.op, vy_ast.Div)
             and isinstance(new, vy_ast.Int)
         ):
-            self.integers.add(old.node_id)
+            self.integer.add(old.node_id)
 
 
-def _proven_integer_division_ids(nodes: Iterable[vy_ast.VyperNode]) -> set[int]:
+def _division_ids(compiler_data: CompilerData) -> _DivisionIds:
     from vyper import ast as vy_ast
     from vyper.semantics.types.primitives import IntegerT
 
-    return {
-        node.node_id for node in nodes
+    original = {
+        node.node_id: node.src
+        for node in compiler_data.vyper_module.get_descendants(vy_ast.BinOp)
+        if isinstance(node.op, vy_ast.Div)
+    }
+    if not original:
+        return _DivisionIds([], [])
+
+    nodes = {
+        node.node_id: node
+        for node in compiler_data.vyper_module_folded.get_descendants()
+        if original.get(node.node_id) == node.src
+    }
+    integer = {
+        node_id for node_id, node in nodes.items()
         if isinstance(node, vy_ast.Int)
         or (
             isinstance(node, vy_ast.BinOp)
@@ -485,44 +483,15 @@ def _proven_integer_division_ids(nodes: Iterable[vy_ast.VyperNode]) -> set[int]:
             and isinstance(node._metadata.get("type"), IntegerT)
         )
     }
-
-
-def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
-    from vyper import ast as vy_ast
-    from vyper.exceptions import VyperException
-    from vyper.semantics.analysis import validate_semantics
-
-    original = {
-        node.node_id: node.src
-        for node in compiler_data.vyper_module.get_descendants(vy_ast.BinOp)
-        if isinstance(node.op, vy_ast.Div) and node.get_descendants(vy_ast.Call)
-    }
-    if not original:
-        return []
-
-    nodes = {
-        node.node_id: node
-        for node in compiler_data.vyper_module_folded.get_descendants()
-        if original.get(node.node_id) == node.src
-    }
     missing = original.keys() - nodes.keys()
-    proven = _proven_integer_division_ids(nodes.values())
     if missing:
+        # A constant declaration can be removed after its quotient already folded to an integer.
         fold = _DivisionFold(
             deepcopy(compiler_data.vyper_module), {node_id: original[node_id] for node_id in missing}
         )
-        # Vyper 0.3.10 can leave an unbound base type while annotating a literal-list subscript.
-        with contextlib.suppress(VyperException, UnboundLocalError):
-            vy_ast.folding.fold(fold)
-            retained = [
-                node for node in fold.module.get_descendants(vy_ast.BinOp)
-                if fold.candidates.get(node.node_id) == node.src
-            ]
-            if retained:
-                validate_semantics(fold.module, compiler_data.interface_codes)
-                proven.update(_proven_integer_division_ids(retained))
-        proven.update(fold.integers)
-    return sorted(proven)
+        vy_ast.folding.fold(fold)
+        integer.update(fold.integer)
+    return _DivisionIds(sorted(integer), sorted(missing - integer))
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

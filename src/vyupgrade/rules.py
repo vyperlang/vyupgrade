@@ -31,7 +31,7 @@ from .rule_groups.numeric import (
     INTEGER_DIVISION_RULES as NUMERIC_INTEGER_DIVISION_RULES,
     LATE_RULES as NUMERIC_LATE_RULES,
     REDUNDANT_CONVERT_RULES as NUMERIC_REDUNDANT_CONVERT_RULES,
-    plan_integer_call_divisions,
+    plan_compiler_divisions,
 )
 from .rule_groups.numeric_constants import (
     BYTES_LITERAL_RULES as NUMERIC_BYTES_LITERAL_RULES,
@@ -127,7 +127,7 @@ METADATA_RULES = (
 def _rewrite_original_source(context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
     # Both planners use compiler offsets for the same captured revision.
     strings = plan_ascii_string_literals(context)
-    divisions = plan_integer_call_divisions(context)
+    divisions = plan_compiler_divisions(context)
     source = apply_edits(context.source, [*strings.edits, *divisions.edits])
     return source, [*strings.fixes, *divisions.fixes], [*strings.diagnostics, *divisions.diagnostics]
 
@@ -140,6 +140,7 @@ RULES = (
             crossing("VY224", (0, 4, 0)),
             crossing("VYD024", (0, 4, 0)),
             crossing("VY050", (0, 4, 0)),
+            crossing("VYD004", (0, 4, 0)),
         ),
     ),
     *INTERFACE_WILDCARD_RULES,

@@ -43,21 +43,16 @@ def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> 
         "@external\n@pure\ndef quotient(a: int256, b: int256) -> int256:\n"
         "    if b == 0:\n"
         "        return abs(-3) / abs(2)\n"
-        "    if a == 0:\n"
-        "        return 2 * (abs(-3) / abs(2))\n"
         "    if b == 1:\n"
         "        return abs(a) / abs(b) / 2\n"
         "    if b == 2:\n"
         "        return -1 / abs(a)\n"
         "    if b == 3:\n"
         "        return abs(a) / -1\n"
-        "    if b == 4:\n"
-        "        return [abs(a) / abs(b), abs(b) / abs(a)][0]\n"
         "    return ((abs(a))  # keep / in the comment\n"
         "            / max(abs(b), 1))\n"
         "@external\n@pure\ndef decimal_quotient(a: int256, b: int256) -> int256:\n"
-        "    return convert([convert(a, decimal) / convert(b, decimal),\n"
-        "                    convert(b, decimal) / convert(a, decimal)][0], int256)\n"
+        "    return convert(convert(a, decimal) / convert(b, decimal), int256)\n"
     )
 
     assert main(
@@ -66,13 +61,30 @@ def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> 
     ) == 0
     result = path.read_text()
     assert "((abs(a))  # keep / in the comment\n            // max(abs(b), 1))" in result
-    assert result.count("abs(-3) // abs(2)") == 2
+    assert "abs(-3) // abs(2)" in result
     assert "abs(a) // abs(b) // 2" in result
     assert "-1 // abs(a)" in result
     assert "abs(a) // -1" in result
-    assert "[abs(a) // abs(b), abs(b) // abs(a)][0]" in result
     assert "convert(a, decimal) / convert(b, decimal)" in result
-    assert "convert(b, decimal) / convert(a, decimal)" in result
+
+
+def test_real_integer_division_does_not_guess_at_erased_quotients(tmp_path: Path) -> None:
+    original = (
+        "# @version 0.3.10\n@external\n@pure\ndef f(a: int256, b: int256) -> int256:\n"
+        "    return [[abs(a) / abs(b), b / a], [b / a, abs(a) / abs(b)]][0][0]\n"
+    )
+    path = tmp_path / "entry.vy"
+    path.write_text(original)
+    report = tmp_path / "report.json"
+
+    assert main(
+        [str(path), "--write", "--format", "none", "--target-version", "0.5.0b1",
+         "--select", "VY001,VY050,VYD004", "--report-json", str(report)]
+    ) == 2
+    entry = json.loads(report.read_text())["files"][0]
+    assert [fix["rule"] for fix in entry["fixes"]].count("VY050") == 1
+    assert [(diag["rule"], diag["line"]) for diag in entry["diagnostics"]] == [("VYD004", 5)]
+    assert path.read_text() == original
 
 
 def test_real_integer_division_preserves_other_compiler_rewrites(tmp_path: Path) -> None:
