@@ -456,8 +456,7 @@ def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
     original = {
         node.node_id: node.src
         for node in compiler_data.vyper_module.get_descendants(vy_ast.BinOp)
-        if isinstance(node.op, vy_ast.Div)
-        and (isinstance(node.left, vy_ast.Call) or isinstance(node.right, vy_ast.Call))
+        if isinstance(node.op, vy_ast.Div) and node.get_descendants(vy_ast.Call)
     }
     if not original:
         return []

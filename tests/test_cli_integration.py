@@ -45,6 +45,12 @@ def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> 
         "        return abs(-3) / abs(2)\n"
         "    if a == 0:\n"
         "        return 2 * (abs(-3) / abs(2))\n"
+        "    if b == 1:\n"
+        "        return abs(a) / abs(b) / 2\n"
+        "    if b == 2:\n"
+        "        return -1 / abs(a)\n"
+        "    if b == 3:\n"
+        "        return abs(a) / -1\n"
         "    return ((abs(a))  # keep / in the comment\n"
         "            / max(abs(b), 1))\n"
         "@external\n@pure\ndef decimal_quotient(a: int256, b: int256) -> int256:\n"
@@ -58,6 +64,9 @@ def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> 
     result = path.read_text()
     assert "((abs(a))  # keep / in the comment\n            // max(abs(b), 1))" in result
     assert result.count("abs(-3) // abs(2)") == 2
+    assert "abs(a) // abs(b) // 2" in result
+    assert "-1 // abs(a)" in result
+    assert "abs(a) // -1" in result
     assert "convert(a, decimal) / convert(b, decimal)" in result
 
 

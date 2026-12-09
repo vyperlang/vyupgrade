@@ -193,12 +193,21 @@ def integer_call_division_offsets(context: RuleContext) -> frozenset[int]:
     for node in iter_nodes(module, "BinOp"):
         if node["node_id"] not in candidates:
             continue
-        left = compiler_source.span(node["left"], source_id=module_span.source_id)
-        right = compiler_source.span(node["right"], source_id=module_span.source_id)
-        if left is None or right is None:
+        # Vyper 0.3.10's raw span can omit the sign of a negative literal.
+        # The slash is still between the raw operand spans.
+        left = node_span(node["left"])
+        right = node_span(node["right"])
+        if (
+            left is None or right is None
+            or left.source_id != module_span.source_id or right.source_id != module_span.source_id
+        ):
+            continue
+        start = compiler_source.original_offset(left.end)
+        end = compiler_source.original_offset(right.start)
+        if start is None or end is None:
             continue
         operators = [
-            offset for offset in range(left.end, right.start)
+            offset for offset in range(start, end)
             if source[offset] == "/" and mask[offset]
         ]
         if len(operators) == 1:
