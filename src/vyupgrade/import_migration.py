@@ -55,7 +55,6 @@ def plan_sibling_imports(
     candidates: dict[Path, set[str]] = {}
     votes: list[_ConsumerVote] = []
     for consumer in consumers:
-        entry = consumer.path.resolve()
         version = parse_version(consumer.validation.resolved_compiler)
         observation = (
             observe_source_imports(
@@ -66,7 +65,7 @@ def plan_sibling_imports(
             else None
         )
         if observation is None:
-            votes.append(_ConsumerVote(snapshot.staged_sources(entry), {}))
+            votes.append(_ConsumerVote(snapshot.staged_sources(consumer.path), {}))
             continue
         bindings: dict[Path, set[str]] = {}
         for binding in observation.bindings:

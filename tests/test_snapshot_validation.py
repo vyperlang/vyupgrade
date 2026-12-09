@@ -106,6 +106,18 @@ def test_source_compilation_uses_captured_bytes_even_after_live_changes(tmp_path
     assert engine.validate_migrations(batch, config).status == "passed"
 
 
+def test_source_import_observation_uses_captured_pragma(tmp_path: Path) -> None:
+    entry = tmp_path / "Root.vy"
+    source = "# pragma version 0.4.0\n"
+    entry.write_text(source)
+    snapshot = compiler.resolve_import_closure({entry: source})
+    entry.write_bytes(b"\xff")
+
+    assert compiler.observe_source_imports(
+        entry, Config(paths=(entry,)), snapshot, "0.4.0", legacy_fallback=False,
+    ) is None
+
+
 @pytest.mark.parametrize("retarget", [False, True], ids=["unlinked", "retargeted"])
 def test_source_compilation_uses_captured_symlink_import(tmp_path, retarget):
     project = tmp_path / "project"

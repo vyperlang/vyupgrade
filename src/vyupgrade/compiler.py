@@ -241,7 +241,7 @@ class ImportClosure:
         return self._layout_roots[member]
 
     def staged_sources(self, entry: Path) -> frozenset[Path]:
-        return frozenset(_entry_closure(self, entry).contents)
+        return frozenset(_entry_closure(self, self.captured_path(entry) or entry.resolve()).contents)
 
     def captured_path(self, path: Path) -> Path | None:
         if path in self.contents:
@@ -460,13 +460,17 @@ def observe_source_imports(
     legacy_fallback: bool,
 ) -> SourceImportObservation | None:
     """Collect rewrite evidence with the compiler's ordinary import lookup."""
+    entry = snapshot.captured_path(path)
+    if entry is None:
+        return None
+    source_text = snapshot.contents[entry].decode("utf-8")
     project_root = _nearest_project_root(path.parent)
     roots = ((project_root,) if project_root is not None else ()) + snapshot.search_roots
     search_args = [arg for root in reversed(dict.fromkeys(reversed(roots))) for arg in ("-p", str(root))]
-    process = _probe_source_imports(path, config, version, search_args)
+    process = _probe_source_imports(path, config, version, search_args, source_text=source_text)
     if legacy_fallback and process.resolved_compiler == version and process.error_type == "ModuleNotFound":
         version = "0.4.0"
-        process = _probe_source_imports(path, config, version, search_args)
+        process = _probe_source_imports(path, config, version, search_args, source_text=source_text)
     if (
         process.returncode != 0
         or process.rewrite_evidence is None
@@ -481,7 +485,7 @@ def observe_source_imports(
         module: digest for name, digest in inventory.modules.items()
         if (module := Path(name)) in snapshot.contents
     }
-    if path.resolve() not in captured or any(
+    if entry not in captured or entry != path.resolve() or any(
         compiler_source_sha256(snapshot.contents[module].decode("utf-8")) != digest
         for module, digest in captured.items()
     ):
@@ -491,12 +495,12 @@ def observe_source_imports(
         if Path(binding.importer) in captured and captured.get(Path(binding.target)) == binding.sha256
     )
     return SourceImportObservation(
-        frozenset(captured), frozenset((*roots, Path.cwd().resolve(), path.resolve().parent)), bindings
+        frozenset(captured), frozenset((*roots, Path.cwd().resolve(), entry.parent)), bindings
     )
 
 
 def _probe_source_imports(
-    path: Path, config: Config, version: str, search_args: list[str]
+    path: Path, config: Config, version: str, search_args: list[str], *, source_text: str
 ) -> _CompilerProcess:
     command, _ = _prepare_command(None, version, config.source_python)
     decimal_args = ("--enable-decimals",) if config.enable_decimals else ()
@@ -507,6 +511,7 @@ def _probe_source_imports(
         compiler_timeout=config.compiler_timeout,
         network_timeout=config.network_timeout,
         python_pin=config.source_python,
+        source_text=source_text,
         requested_evidence=(IMPORT_PROBE_FORMAT,),
     )
 
