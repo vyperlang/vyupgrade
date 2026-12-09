@@ -489,8 +489,10 @@ def _shift_folded_constants(
 ) -> dict[str, int] | None:
     from vyper import ast as vy_ast
 
+    if len(original.args) != len(typed.args):
+        return None
     constants = {}
-    operands = zip(original.args, typed.args, strict=True)
+    operands = zip(original.args, typed.args)
     if folded_value is not None:
         next(operands)
     for before, after in operands:
