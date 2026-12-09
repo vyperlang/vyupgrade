@@ -438,10 +438,9 @@ def compile_source_file(path: Path, config: Config, source_version: str | None) 
             result = _add_explicit_error_evidence(
                 result, command, staged, path, compile_config, suppress_warnings
             )
-        if result.legacy_bare_imports:
-            result = replace(result, legacy_bare_imports=_original_legacy_bare_imports(
-                result.legacy_bare_imports, config.source_snapshot, paths,
-            ))
+        result.legacy_bare_imports = _original_legacy_bare_imports(
+            result, config.source_snapshot, paths,
+        )
         evidence = (result.artifacts or {}).get(INTERFACE_AST_FORMAT)
         if isinstance(evidence, dict):
             result = _with_interface_ast_paths(result, evidence, paths)
@@ -795,8 +794,6 @@ def materialize_target_overlay(
     contents.update({path: source.encode("utf-8") for path, source in resolved_sources.items()})
     paths: dict[Path, Path] = {}
     placed: dict[Path, Path] = {}
-    legacy = version is not None and version < Version("0.4.0")
-    staged_search_paths: list[Path] = []
     common = Path(os.path.commonpath([str(snapshot.common_root), *(str(p.parent) for p in contents)]))
     for path, content in contents.items():
         if include_dependencies:
@@ -812,16 +809,12 @@ def materialize_target_overlay(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         paths[path] = target
-        if legacy:
-            staged_search_paths.append(target.parent)
-    if not include_dependencies:
-        entry_roots = (snapshot.layout_root(path) for path in snapshot.roots)
-        project_roots = (path for path in snapshot.source_roots if (path / "pyproject.toml").is_file())
-        for search_path in (*snapshot.search_roots, *entry_roots, *project_roots):
-            if search_path.is_relative_to(common):
-                staged_root = root / search_path.relative_to(common)
-                if staged_root.is_dir():
-                    staged_search_paths.append(staged_root)
+    if version is not None and version < Version("0.4.0"):
+        staged_search_paths = tuple(sorted({path.parent for path in paths.values()} - {root}))
+    elif include_dependencies:
+        staged_search_paths = ()
+    else:
+        staged_search_paths = _staged_project_roots(snapshot, common, root)
     configured = tuple(path.resolve() for path in search_paths)
     for source_root in snapshot.source_roots:
         if include_dependencies and source_root in configured:
@@ -829,11 +822,22 @@ def materialize_target_overlay(
         _copy_project_configs(
             source_root, root, excluded_roots=configured if include_dependencies else ()
         )
-    search_roots = dict.fromkeys(path for path in staged_search_paths if path != root)
     return TargetOverlay(
         root=root, paths=MappingProxyType(paths), source_roots=snapshot.import_roots,
-        search_paths=tuple(sorted(search_roots) if legacy else search_roots),
+        search_paths=staged_search_paths,
     )
+
+
+def _staged_project_roots(snapshot: ImportClosure, common: Path, root: Path) -> tuple[Path, ...]:
+    entry_roots = (snapshot.layout_root(path) for path in snapshot.roots)
+    project_roots = (path for path in snapshot.source_roots if (path / "pyproject.toml").is_file())
+    return tuple(dict.fromkeys(
+        staged
+        for path in (*snapshot.search_roots, *entry_roots, *project_roots)
+        if path.is_relative_to(common)
+        and (staged := root / path.relative_to(common)) != root
+        and staged.is_dir()
+    ))
 
 
 def _overlay_roots(
@@ -1320,11 +1324,17 @@ def _wants_legacy_import_evidence(config: Config) -> bool:
 
 
 def _original_legacy_bare_imports(
-    imports: tuple[LegacyBareImport, ...],
+    result: CompileResult,
     snapshot: ImportClosure | None,
     original_paths: Mapping[Path, Path],
 ) -> tuple[LegacyBareImport, ...]:
-    if snapshot is None:
+    artifacts = result.artifacts or {}
+    if snapshot is None or LEGACY_IMPORT_FORMAT not in artifacts:
+        return ()
+    raw = artifacts.pop(LEGACY_IMPORT_FORMAT)
+    try:
+        imports = tuple(LegacyBareImport(**record) for record in raw["imports"])
+    except (KeyError, TypeError):
         return ()
     paths = {str(staged.resolve()): original for original, staged in original_paths.items()}
     if len(paths) != len(original_paths):
@@ -2069,16 +2079,7 @@ def _run_compile_with_formats(
             identity = (
                 evidence.get("ast") if name in {"annotated_ast", INTERFACE_AST_FORMAT} else evidence
             )
-            if not _matches_source(result, path, identity):
-                continue
-            if name == LEGACY_IMPORT_FORMAT:
-                try:
-                    result.legacy_bare_imports = tuple(
-                        LegacyBareImport(**record) for record in evidence["imports"]
-                    )
-                except (KeyError, TypeError):
-                    continue
-            else:
+            if _matches_source(result, path, identity):
                 artifacts[name] = evidence
     return result
 
