@@ -165,6 +165,15 @@ class _SourceCompilerCommand:
     suppress_warnings: bool
     poetry_declaration: CompilerDeclaration | None = None
 
+    def attest(self, result: CompileResult) -> CompileResult:
+        if self.poetry_declaration is None:
+            return result
+        return replace(
+            result,
+            compiler_authority="project-manifest",
+            compiler_declarations=(*result.compiler_declarations, self.poetry_declaration),
+        )
+
 
 @dataclass(frozen=True)
 class _CompilerProcess:
@@ -439,8 +448,8 @@ def compile_source_file(path: Path, config: Config, source_version: str | None) 
             prepared.arguments, staged, compile_config, SOURCE_FORMATS, (),
             prepared.suppress_warnings,
             project_compiler=True, allow_format_retries=False, environment_path=path,
-            poetry_declaration=prepared.poetry_declaration,
         )
+        result = prepared.attest(result)
         if config.source_vyper and _needs_public_error_evidence(result, config):
             result = _add_explicit_error_evidence(
                 result, prepared.arguments, staged, path, compile_config, prepared.suppress_warnings
@@ -1261,8 +1270,8 @@ def compile_source_ast(path: Path, config: Config, source_version: str | None) -
                 allow_unsupported_formats=True,
                 project_compiler=True,
                 environment_path=path,
-                poetry_declaration=prepared.poetry_declaration,
             )
+            result = prepared.attest(result)
             artifact = (result.artifacts or {}).get(output_format)
             if result.status == "passed" and isinstance(artifact, dict):
                 facts = {**(result.artifacts or {}), "ast": artifact}
@@ -1895,7 +1904,6 @@ def _run_compile_with_formats(
     optional_formats: frozenset[str] = frozenset(),
     project_compiler: bool = False,
     environment_path: Path | None = None,
-    poetry_declaration: CompilerDeclaration | None = None,
 ) -> CompileResult:
     environment_path = environment_path or path
     full = [
@@ -1927,12 +1935,6 @@ def _run_compile_with_formats(
         source_text=source_text,
         requested_evidence=requested_evidence,
     )
-    if poetry_declaration is not None:
-        process = replace(
-            process,
-            compiler_authority="project-manifest",
-            compiler_declarations=(*process.compiler_declarations, poetry_declaration),
-        )
     if project_compiler and process.compiler_started and "layout" in formats:
         # Mirror the adapter's effective source command using the resolved identity.
         effective_command = source_validation_command(process.command, process.resolved_compiler)
@@ -1988,7 +1990,6 @@ def _run_compile_with_formats(
                 optional_formats=optional_formats,
                 project_compiler=project_compiler,
                 environment_path=environment_path,
-                poetry_declaration=poetry_declaration,
             )
         span_error_format = _legacy_span_error_format(stderr, formats)
         if (
@@ -2019,7 +2020,6 @@ def _run_compile_with_formats(
                 optional_formats=optional_formats,
                 project_compiler=project_compiler,
                 environment_path=environment_path,
-                poetry_declaration=poetry_declaration,
             )
         return _failed_compile_result(process, stderr, unavailable_formats)
     try:
