@@ -17,7 +17,7 @@ from ..rule_helpers import (
     line_match_starts_outside_string as _line_match_starts_outside_string,
     operator_operand,
 )
-from ..rule_registry import Rule, RuleContext, crossing
+from ..rule_registry import Rule, RuleContext, RuleEdits, crossing
 from ..source import (
     TextEdit,
     apply_edits,
@@ -28,20 +28,50 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
+from .compiler_calls import compiler_division_offsets
 from .numeric_shift import constant_shift_replacement, runtime_shift_replacement
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
 )
 
 
+def _record_integer_division(plan: RuleEdits, source: str, offset: int) -> None:
+    plan.edits.append(TextEdit(offset, offset + 1, "//"))
+    plan.fixes.append(
+        Fix("VY050", line_number(source, offset), "changed integer division to //", "/", "//")
+    )
+
+
+def plan_compiler_divisions(context: RuleContext) -> RuleEdits:
+    source = context.source
+    plan = RuleEdits()
+    if source != context.original_source or not context.any_enabled({"VY050", "VYD004"}):
+        return plan
+    offsets = compiler_division_offsets(context)
+    if offsets is None:
+        return plan
+    if context.is_enabled("VY050"):
+        for offset in sorted(offsets.integer):
+            _record_integer_division(plan, source, offset)
+    if context.is_enabled("VYD004"):
+        for line in sorted({line_number(source, offset) for offset in offsets.erased}):
+            plan.diagnostics.append(
+                Diagnostic(
+                    "VYD004", line,
+                    "source compiler erased a quotient before typing it. Check the / operands",
+                )
+            )
+    return plan
+
+
 def _integer_division(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
+    if compiler_division_offsets(rule_context) is not None:
+        return source, [], []
     facts = rule_context.facts
-    fixes: list[Fix] = []
-    diagnostics: list[Diagnostic] = []
-    edits: list[TextEdit] = []
+    plan = RuleEdits()
     mask = rule_context.code_mask
     for match in re.finditer(r"(?<!/)/(?!/)", source):
         if not span_is_code(mask, match.start(), match.end()):
@@ -84,26 +114,17 @@ def _integer_division(
         ):
             if not rule_context.is_enabled("VY050"):
                 continue
-            edits.append(TextEdit(match.start(), match.end(), "//"))
-            fixes.append(
-                Fix(
-                    "VY050",
-                    line_number(source, match.start()),
-                    "changed integer division to //",
-                    "/",
-                    "//",
-                )
-            )
+            _record_integer_division(plan, source, match.start())
         else:
             if rule_context.is_enabled("VYD004"):
-                diagnostics.append(
+                plan.diagnostics.append(
                     Diagnostic(
                         "VYD004",
                         line_number(source, match.start()),
                         "cannot prove / operands are integer typed",
                     )
                 )
-    return apply_edits(source, edits), fixes, diagnostics
+    return apply_edits(source, plan.edits), plan.fixes, plan.diagnostics
 
 
 def _sqrt(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:

@@ -8,7 +8,7 @@ from typing import Literal
 
 from .analysis import SourceFacts, parse_source_facts
 from .models import CompilerFacts, Config, Diagnostic, Fix
-from .source import code_mask, line_offsets
+from .source import TextEdit, code_mask, line_offsets
 from .versions import MigrationContext, VyperVersion
 
 
@@ -23,6 +23,13 @@ class RuleChange:
 
 CodeChange = tuple[str, RuleChange]
 RuleRunner = Callable[["RuleContext"], tuple[str, list[Fix], list[Diagnostic]]]
+
+
+@dataclass(frozen=True)
+class RuleEdits:
+    edits: list[TextEdit] = field(default_factory=list)
+    fixes: list[Fix] = field(default_factory=list)
+    diagnostics: list[Diagnostic] = field(default_factory=list)
 
 
 def is_enabled(

@@ -14,7 +14,14 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vyper import ast as vy_ast
+    from vyper.compiler.phases import CompilerData
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
@@ -364,7 +371,8 @@ def _external_calls_0310(compiler_data):
         if isinstance(node.func, vy_ast.Attribute)
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
-    if not original:
+    divisions = _division_ids(compiler_data)
+    if not original and divisions is None:
         return None
     calls = []
     member_calls = []
@@ -413,7 +421,77 @@ def _external_calls_0310(compiler_data):
                     else None,
                 }
             )
-    return {"source_sha256sum": source_sha256sum, "calls": calls, "member_calls": member_calls}
+    return {
+        "source_sha256sum": source_sha256sum,
+        "calls": calls,
+        "member_calls": member_calls,
+        "integer_divisions": divisions.integer if divisions is not None else None,
+        "erased_divisions": divisions.erased if divisions is not None else None,
+    }
+
+
+@dataclass(frozen=True)
+class _DivisionIds:
+    integer: list[int]
+    erased: list[int]
+
+
+class _DivisionFold:
+    def __init__(self, module: vy_ast.Module, candidates: dict[int, str]) -> None:
+        self.module = module
+        self.candidates = candidates
+        self.is_integer: dict[int, bool] = {}
+        self.get_children = module.get_children
+        self.get_descendants = module.get_descendants
+
+    def replace_in_tree(self, old: vy_ast.VyperNode, new: vy_ast.VyperNode) -> None:
+        from vyper import ast as vy_ast
+
+        self.module.replace_in_tree(old, new)
+        if (
+            self.candidates.get(old.node_id) == old.src
+            and isinstance(old, vy_ast.BinOp)
+            and isinstance(old.op, vy_ast.Div)
+            and isinstance(new, (vy_ast.Int, vy_ast.Decimal))
+        ):
+            self.is_integer[old.node_id] = isinstance(new, vy_ast.Int)
+
+
+def _division_ids(compiler_data: CompilerData) -> _DivisionIds | None:
+    from vyper import ast as vy_ast
+    from vyper.semantics.types.primitives import IntegerT
+
+    original = {
+        node.node_id: node.src
+        for node in compiler_data.vyper_module.get_descendants((vy_ast.BinOp, vy_ast.AugAssign))
+        if isinstance(node.op, vy_ast.Div)
+    }
+    if not original:
+        return None
+
+    nodes = {
+        node.node_id: node
+        for node in compiler_data.vyper_module_folded.get_descendants()
+        if original.get(node.node_id) == node.src
+    }
+    integer: set[int] = set()
+    for node_id, node in nodes.items():
+        if isinstance(node, vy_ast.Int):
+            integer.add(node_id)
+        elif isinstance(node, (vy_ast.BinOp, vy_ast.AugAssign)) and isinstance(node.op, vy_ast.Div):
+            value = node.target if isinstance(node, vy_ast.AugAssign) else node
+            if isinstance(value._metadata.get("type"), IntegerT):
+                integer.add(node_id)
+    missing = original.keys() - nodes.keys()
+    if missing:
+        # A constant declaration can be removed after its quotient already folded to an integer.
+        fold = _DivisionFold(
+            deepcopy(compiler_data.vyper_module), {node_id: original[node_id] for node_id in missing}
+        )
+        vy_ast.folding.fold(fold)
+        integer.update(node_id for node_id, is_integer in fold.is_integer.items() if is_integer)
+        missing -= fold.is_integer.keys()
+    return _DivisionIds(sorted(integer), sorted(missing))
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

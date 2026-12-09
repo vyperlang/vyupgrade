@@ -22,6 +22,7 @@ from ..rule_helpers import (
 from ..rule_registry import (
     Rule,
     RuleContext,
+    RuleEdits,
     crossing,
     target_floor,
     target_update,
@@ -180,10 +181,12 @@ def _expression_strings(source: str) -> Iterator[tokenize.TokenInfo]:
         yield from (token for token in statement if token.type == tokenize.STRING)
 
 
-def _ascii_string_literals(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
+def plan_ascii_string_literals(rule_context: RuleContext) -> RuleEdits:
     source = rule_context.source
-    if source.isascii() and "\\" not in source:
-        return source, [], []
+    if not rule_context.any_enabled({"VY224", "VYD024"}) or (
+        source.isascii() and "\\" not in source
+    ):
+        return RuleEdits()
 
     runtime_values = _runtime_string_literals(rule_context)
     edits: list[TextEdit] = []
@@ -215,7 +218,7 @@ def _ascii_string_literals(rule_context: RuleContext) -> tuple[str, list[Fix], l
             fixes.append(Fix(
                 "VY224", line, "preserved legacy string literal bytes", source[start:end], replacement,
             ))
-    return apply_edits(source, edits), fixes, diagnostics
+    return RuleEdits(edits, fixes, diagnostics)
 
 
 def _legacy_timestamp_type_edits(source: str, mask: list[bool]) -> list[TextEdit]:
@@ -1102,12 +1105,6 @@ def _collect_event_fields(source: str) -> dict[str, list[str]]:
 
 
 EARLY_RULES = (
-    # Match compiler AST spans against the original source before any edits.
-    Rule(
-        "ascii_string_literals",
-        runner=_ascii_string_literals,
-        changes=(crossing("VY224", (0, 4, 0)), crossing("VYD024", (0, 4, 0))),
-    ),
     Rule("pragma", runner=_pragma, changes=(target_update("VY001", (0, 3, 10)),)),
     Rule("legacy_decorators", runner=_legacy_decorators, changes=(target_floor("VY201", (0, 2, 1)),)),
     Rule("legacy_type_units", runner=_legacy_type_units, changes=(target_floor("VY202", (0, 2, 1)),)),

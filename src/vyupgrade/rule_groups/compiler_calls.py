@@ -10,12 +10,13 @@ from tokenize import NAME, TokenInfo
 from typing import Any
 
 from ..analysis import SourceFacts, parse_source_facts
-from ..ast_facts import CompilerSource, iter_nodes, node_span
+from ..ast_facts import CompilerSource, iter_nodes, node_span, root_ast
 from ..models import Fix
 from ..rule_registry import RuleContext
 from ..source import (
     TextEdit,
     apply_edits,
+    code_mask,
     code_identifiers,
     line_offsets,
     logical_statement_tokens,
@@ -64,6 +65,7 @@ def _align(
     statements: set[tuple[str, str]],
     original_names: set[int],
     changed_bindings: set[str],
+    divisions: frozenset[int],
 ) -> tuple[dict[int, int], dict[int, int]] | None:
     """Match the entire function, including its signature, statement order and scopes."""
     old = original.functions.get(name)
@@ -76,8 +78,14 @@ def _align(
             return None
         if any(token.type == NAME and token.string in changed_bindings for token in left):
             return None
+        division_replacements = {
+            token.start: "/" + token.string
+            for token in left
+            if token.string in {"/", "/="} and original.offset(token.start) in divisions
+        }
         if len(left) == len(right) and all(
             a.string == b.string
+            or division_replacements.get(a.start) == b.string
             or (
                 a.type == b.type == NAME
                 and original.offset(a.start) in original_names
@@ -91,7 +99,13 @@ def _align(
             continue
         # This exact statement was replaced earlier. Its interior has no
         # provenance; later sites in the same function can still use their spans.
-        before = original.source[original.offset(left[0].start) : original.offset(left[-1].end)]
+        start = original.offset(left[0].start)
+        end = original.offset(left[-1].end)
+        division_edits: list[TextEdit] = []
+        for position in division_replacements:
+            offset = original.offset(position) - start
+            division_edits.append(TextEdit(offset, offset + 1, "//"))
+        before = apply_edits(original.source[start:end], division_edits)
         after = current.source[current.offset(right[0].start) : current.offset(right[-1].end)]
         if (before, after) not in statements:
             return None
@@ -161,6 +175,65 @@ class _Program:
     aliases: dict[str, str]
 
 
+@dataclass(frozen=True)
+class DivisionOffsets:
+    integer: frozenset[int]
+    erased: frozenset[int]
+
+
+def compiler_division_offsets(context: RuleContext) -> DivisionOffsets | None:
+    source = context.original_source
+    facts = context.compiler_facts
+    evidence = facts.external_calls or {}
+    integer = evidence.get("integer_divisions")
+    erased = evidence.get("erased_divisions")
+    if (
+        source is None or facts.ast is None
+        or not isinstance(integer, list) or not isinstance(erased, list)
+        or any(type(node_id) is not int for node_id in (*integer, *erased))
+    ):
+        return None
+    compiler_source = CompilerSource(source)
+    if not compiler_source.matches_digest(evidence.get("source_sha256sum")):
+        return None
+    module = root_ast(facts.ast)
+    module_span = node_span(module)
+    if module_span is None:
+        return None
+
+    proven, missing = set(integer), set(erased)
+    mask = code_mask(source)
+    offsets: dict[int, int] = {}
+    for node in iter_nodes(module):
+        node_id = node.get("node_id")
+        if node_id not in proven and node_id not in missing:
+            continue
+        # Vyper 0.3.10's raw span can omit the sign of a negative literal.
+        # The slash is still between the raw operand spans.
+        augmented = node["ast_type"] == "AugAssign"
+        left = node_span(node["target"] if augmented else node["left"])
+        right = node_span(node["value"] if augmented else node["right"])
+        if (
+            left is None or right is None
+            or left.source_id != module_span.source_id or right.source_id != module_span.source_id
+        ):
+            continue
+        start = compiler_source.original_offset(left.end)
+        end = compiler_source.original_offset(right.start)
+        if start is None or end is None:
+            continue
+        operators = [
+            offset for offset in range(start, end)
+            if source[offset] == "/" and mask[offset]
+        ]
+        if len(operators) == 1:
+            offsets[node_id] = operators[0]
+    return DivisionOffsets(
+        frozenset(offsets[k] for k in proven if k in offsets),
+        frozenset(offsets[k] for k in missing if k in offsets),
+    )
+
+
 def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]] | None:
     facts = context.compiler_facts
     evidence = facts.external_calls
@@ -190,7 +263,14 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
     original, current = _Tokens(context.original_source), _Tokens(context.source)
     if not _same_import_bindings(original, current, context.prior_fixes):
         return None
-    before = parse_source_facts(context.original_source)
+    division_facts = (
+        compiler_division_offsets(context) if any(fix.rule == "VY050" for fix in context.prior_fixes)
+        else None
+    )
+    divisions = division_facts.integer if division_facts is not None else frozenset()
+    before = parse_source_facts(apply_edits(context.original_source, [
+        TextEdit(offset, offset + 1, "//") for offset in divisions
+    ]))
     module_body = module["body"]
     renames = _identifier_renames(context, module_body, before)
     aliases = dict(renames)
@@ -229,7 +309,8 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
         local = local_vars.get(name, {})
         safe_renames = {(a, b) for a, b in renames if a not in local and b not in local}
         aligned = _align(
-            original, current, name, safe_renames, statements, original_names, changed_bindings
+            original, current, name, safe_renames, statements, original_names, changed_bindings,
+            divisions,
         )
         if aligned is None:
             continue
