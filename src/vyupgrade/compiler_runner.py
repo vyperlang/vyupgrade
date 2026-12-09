@@ -475,24 +475,23 @@ def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, obje
     }
 
 
+def explicit_compiler_version(executable: str) -> str:
+    process = subprocess.run(
+        [executable, "--version"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if process.returncode != 0:
+        raise RuntimeError(process.stderr.strip() or process.stdout.strip() or "version query failed")
+    match = _VERSION_PATTERN.search(process.stdout)
+    if match is None:
+        raise RuntimeError("version query returned no version")
+    return match.group(0)
+
+
 def _resolved_compiler(command: list[str], managed: bool) -> tuple[str, dict[str, object]]:
-    if managed:
-        version = importlib.metadata.version("vyper")
-    else:
-        process = subprocess.run(
-            [command[0], "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if process.returncode != 0:
-            raise RuntimeError(
-                process.stderr.strip() or process.stdout.strip() or "version query failed"
-            )
-        match = _VERSION_PATTERN.search(process.stdout)
-        if match is None:
-            raise RuntimeError("version query returned no version")
-        version = match.group(0)
+    version = importlib.metadata.version("vyper") if managed else explicit_compiler_version(command[0])
     executable = (
         _managed_executable_identity("vyper")
         if managed

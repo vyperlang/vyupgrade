@@ -1943,7 +1943,9 @@ def test_overlay_layout_conflict_exits_4(tmp_path: Path, passing_compiler, capsy
     first.write_text("#pragma version 0.4.3\nVALUE: constant(uint256) = 1\n")
     second.write_text("#pragma version 0.4.3\nVALUE: constant(uint256) = 2\n")
 
-    code = main([str(first), str(second), "--include-dependencies"])
+    code = main([
+        str(first), str(second), "--include-dependencies", "--closure-output", str(tmp_path / "output"),
+    ])
 
     assert code == 4
     stderr = capsys.readouterr().err

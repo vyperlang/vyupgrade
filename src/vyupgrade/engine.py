@@ -393,9 +393,7 @@ def validate_migrations(
     has_dependencies = batch.snapshot is not None and bool(batch.snapshot.dependencies)
     with ExitStack() as overlays:
         shared_overlay = None
-        if config.include_dependencies and target_sources and (
-            len(scopes) > 1 or config.closure_output is not None
-        ):
+        if config.include_dependencies and target_sources and config.closure_output is not None:
             # Closure output uses one import-root-relative layout for all projects.
             try:
                 shared_overlay = overlays.enter_context(target_overlay(
@@ -457,7 +455,7 @@ def _validate_target_scope(
                 config,
                 overlay,
             )
-            if shared_overlay is not None and migration.path.suffix == ".vy":
+            if shared_overlay is not None:
                 _check_shared_target(
                     migration.path, sources[migration.path], config, target_compile, shared_overlay
                 )
@@ -498,12 +496,15 @@ def _validate_target_scope(
             )
 
         for migration in generated:
+            path = migration.file.path
             target_compile = compile_target_source(
-                migration.file.path,
-                sources[migration.file.path],
+                path,
+                sources[path],
                 config,
                 overlay,
             )
+            if shared_overlay is not None:
+                _check_shared_target(path, sources[path], config, target_compile, shared_overlay)
             migration.target_compile = target_compile
             _record_target_compile(
                 migration.report,
@@ -527,11 +528,12 @@ def _check_shared_target(
         raise OverlayLayoutConflictError(
             f"cannot export a shared closure for {path}: {shared.stderr or shared.status}"
         )
-    bytecode = (isolated.artifacts or {}).get("bytecode")
-    if not isinstance(bytecode, str) or bytecode != (shared.artifacts or {}).get("bytecode"):
-        raise OverlayLayoutConflictError(
-            f"cannot export a shared closure for {path}: bytecode differs from the isolated project compile"
-        )
+    if path.suffix == ".vy":
+        bytecode = (isolated.artifacts or {}).get("bytecode")
+        if not isinstance(bytecode, str) or bytecode != (shared.artifacts or {}).get("bytecode"):
+            raise OverlayLayoutConflictError(
+                f"cannot export a shared closure for {path}: bytecode differs from the isolated project compile"
+            )
     compared = compare_validation_artifacts(isolated, shared)
     if False in compared.equalities:
         raise OverlayLayoutConflictError(

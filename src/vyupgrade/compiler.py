@@ -34,6 +34,7 @@ from .compiler_runner import (
     LegacyBareImport,
     SOURCE_EVIDENCE_FORMATS,
     SOURCE_VALIDATION_ARGUMENT,
+    explicit_compiler_version,
     source_validation_command,
 )
 from .models import (
@@ -368,12 +369,21 @@ def _source_compile_path(
     if config.source_snapshot is None:
         yield path, config, {path.resolve(): path}
         return
+    staging_version = compiler_version_for_spec(source_version) or "0.4.3"
+    if config.source_vyper:
+        try:
+            explicit_version = explicit_compiler_version(config.source_vyper)
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            pass  # The compiler adapter reports version query failures.
+        else:
+            staging_version = explicit_version
+            config = replace(config, source_version=explicit_version)
     snapshot = config.source_snapshot
     entry = snapshot.captured_path(path) or path.resolve()
     snapshot = _entry_closure(snapshot, entry)
     with target_overlay(
         {entry: snapshot.contents[entry].decode("utf-8")},
-        compiler_version_for_spec(source_version) or "0.4.3",
+        staging_version,
         snapshot.search_roots,
         snapshot=snapshot,
     ) as overlay:
@@ -818,17 +828,18 @@ def materialize_target_overlay(
         staged.parent.mkdir(parents=True, exist_ok=True)
         staged.symlink_to(os.path.relpath(paths[original], staged.parent))
     if version is not None and version < Version("0.4.0"):
-        staged_search_paths = tuple(sorted({path.parent for path in paths.values()} - {root}))
+        staged_search_paths = (root,)
     elif include_dependencies:
-        staged_search_paths = _flattened_search_roots(root, snapshot, paths)
+        staged_search_paths = (root, *_flattened_search_roots(root, snapshot, paths))
     else:
         staged_search_paths = _staged_project_roots(snapshot, common, root)
     configured = tuple(path.resolve() for path in search_paths)
     for source_root in snapshot.source_roots:
         if include_dependencies and source_root in configured:
             continue
+        staged_root = root if include_dependencies else root / source_root.relative_to(common)
         _copy_project_configs(
-            source_root, root, excluded_roots=configured if include_dependencies else ()
+            source_root, staged_root, excluded_roots=configured if include_dependencies else ()
         )
     return TargetOverlay(
         root=root, paths=MappingProxyType(paths), source_roots=snapshot.import_roots,
@@ -907,7 +918,6 @@ def _overlay_search_paths(
 ) -> tuple[Path, ...]:
     covered = tuple(path.resolve() for path in overlay.source_roots)
     return (
-        overlay.root,
         *overlay.search_paths,
         *(
             search_path

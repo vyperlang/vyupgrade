@@ -162,7 +162,8 @@ def test_missing_or_malformed_bytecode_fails_output_parsing(raw):
         compiler._parse_outputs(raw, ("bytecode",))
 
 
-def test_independent_projects_with_same_named_files_compile_separately(tmp_path):
+@pytest.mark.parametrize("include_dependencies", [False, True])
+def test_independent_projects_with_same_named_files_compile_separately(tmp_path, include_dependencies):
     paths = []
     for name, value in (("a", 1), ("b", 2)):
         root = tmp_path / name
@@ -177,7 +178,7 @@ def test_independent_projects_with_same_named_files_compile_separately(tmp_path)
             "@external\n@pure\ndef f() -> uint256:\n    return helper.g()\n"
         )
         paths.append(path)
-    config = Config(paths=tuple(paths), target_version="0.4.3")
+    config = Config(paths=tuple(paths), target_version="0.4.3", include_dependencies=include_dependencies)
     requests = [engine.bounded_migration_request(p, p.read_text(), config) for p in paths]
     batch = engine.prepare_migrations(requests, config)
     assert [f.source_compile.status for f in batch.files] == ["passed", "passed"]

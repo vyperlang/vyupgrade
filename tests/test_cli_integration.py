@@ -21,6 +21,7 @@ from vyupgrade.compiler import (
     compare_artifacts,
     compile_source_file,
     compile_target_source,
+    resolve_import_closure,
     unavailable_validation_artifacts,
 )
 from vyupgrade.models import Config, package_set_sha256
@@ -3114,3 +3115,77 @@ def test_real_compiler_keeps_explicit_root_in_dependency_overlay(
     assert Path("closure").is_dir() == (roots != "collision")
     if roots == "collision":
         assert "bytecode differs from the isolated project compile" in capsys.readouterr().err
+
+
+def test_modern_validation_does_not_search_the_common_ancestor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "A.vy").write_text("import B\n")
+    (vendor / "B.vy").write_text("VALUE: constant(uint256) = 1\n")
+    Path("Lens.vy").write_text("#pragma version 0.4.3\nimport A\nimport vendor.B as VendorB\n")
+    report = Path("report.json")
+
+    assert main([
+        "Lens.vy", "--check", "--target-version", "0.4.3", "--report-json", str(report),
+        "--compiler-search-paths", "../vendor",
+    ]) == 2
+    lens = json.loads(report.read_text())["files"][0]
+    assert lens["validation"]["source_compile"] == lens["validation"]["target_compile"] == "failed"
+    assert "ModuleNotFound: vendor.B" in lens["target_error"]
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_closure_directory_validates_standalone_interface_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], external: bool,
+) -> None:
+    project = tmp_path / "project"
+    entry = project / "contracts" / "IA.vyi"
+    entry.parent.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
+    vendor = (tmp_path if external else project) / "vendor"
+    vendor.mkdir()
+    (vendor / "B.vyi").write_text("@external\n@view\ndef rate() -> uint256:\n    ...\n")
+    relative = "..." if external else ".."
+    entry.write_text(f"from {relative}vendor import B\n@external\n@view\ndef policy() -> B:\n    ...\n")
+    output = Path("closure")
+
+    assert main([
+        str(entry), "--include-dependencies", "--write", "--closure-output", str(output),
+        "--target-version", "0.4.3", "--compiler-search-paths", str(vendor),
+    ]) == (4 if external else 0)
+    assert output.exists() == (not external)
+    if external:
+        assert "ModuleNotFound" in capsys.readouterr().err
+
+
+def test_explicit_legacy_source_compiler_stages_unversioned_imports(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    entry = project / "Lens.vy"
+    source = "import D as D\nimport L as L\n"
+    entry.write_text(source)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "D.json").write_text("[]\n")
+    (project / "L.json").write_text("[]\n")
+    executable = tmp_path / "vyper-0310"
+    command = [find_uv_bin(), "run", "--no-project", "--python", "3.12", "--with", "vyper==0.3.10", "vyper"]
+    executable.write_text(f"#!/usr/bin/env python3\nimport os, sys\ncommand = {command!r}\nos.execv(command[0], command + sys.argv[1:])\n")
+    executable.chmod(0o755)
+    search_paths = (vendor,)
+    config = Config(
+        paths=(entry,), target_version="0.4.3", compiler_search_paths=search_paths,
+        source_vyper=str(executable), source_snapshot=resolve_import_closure({entry: source}, search_paths),
+    )
+
+    result = compile_source_file(entry, config, None)
+    assert result.status == "passed", result.stderr
+    assert result.resolved_compiler is not None and result.resolved_compiler.startswith("0.3.10")
+    assert result.command is not None and result.command.count("-p") == 1

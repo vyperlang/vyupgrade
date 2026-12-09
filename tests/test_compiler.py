@@ -2031,7 +2031,7 @@ def test_materialize_default_mode_snapshots_external_deps(tmp_path) -> None:
         }
 
     expected_tree = {
-        Path("pyproject.toml"): (project / "pyproject.toml").read_bytes(),
+        Path("project/pyproject.toml"): (project / "pyproject.toml").read_bytes(),
         Path("project/src/local.vy"): local_dependency.read_bytes(),
         Path("project/src/main.vy"): sources[contract].encode(),
         Path("site-packages/depkg/util.vy"): dependency.read_bytes(),
