@@ -667,7 +667,13 @@ def test_migrated_nested_interface_compiles_from_project_root(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     interface = sibling_interfaces / "IA.vyi"
-    interface.write_text("import IB\n\n@view\n@external\ndef policy() -> IB:\n    ...\n")
+    elsewhere = Path("elsewhere")
+    elsewhere.mkdir()
+    shutil.copyfile(sibling_interfaces / "IB.vyi", elsewhere / "IB.vyi")
+    continued_import = "from elsewhere \\\nimport IB as Remote"
+    interface.write_text(
+        f"import IB as Local\n{continued_import}\n\n@view\n@external\ndef policy() -> Local:\n    ...\n"
+    )
     entry = Path("Lens.vy")
     entry.write_text(
         "# pragma version ~=0.4.0\nfrom interfaces import IA\nfrom interfaces import IB\n\n"
@@ -677,16 +683,17 @@ def test_migrated_nested_interface_compiles_from_project_root(
     options = [] if rewrite else ["--ignore", "VY132"]
     report = Path("report.json")
     assert main([
-        str(entry), str(sibling_interfaces), "--write", "--format", "none", "--target-version", "0.5.0b1",
+        str(entry), str(sibling_interfaces), str(elsewhere), "--write", "--format", "none", "--target-version", "0.5.0b1",
         "--report-json", str(report), *options,
     ]) == 0
 
     files = json.loads(report.read_text())["files"]
     lens = next(file for file in files if Path(file["path"]).name == entry.name)
     assert lens["validation"]["source_compiler"] == "0.4.3"
+    assert f"\n{continued_import}\n".encode() in interface.read_bytes()
     direct = _compile_vyper_050b1(entry)
     if rewrite:
-        assert "from . import IB" in interface.read_text().splitlines()
+        assert "from . import IB as Local" in interface.read_text().splitlines()
         assert direct.returncode == 0, direct.stderr
     else:
         assert direct.returncode != 0

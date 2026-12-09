@@ -8,7 +8,7 @@ from packaging.version import Version
 
 from .compiler import CompileResult, ImportClosure, observe_source_imports
 from .models import Config, SiblingImportBindings
-from .source import code_mask, plain_imports
+from .source import plain_imports
 from .versions import known_versions_satisfying, parse_version
 
 
@@ -97,7 +97,7 @@ def _local_import_candidates(
         if path is None:
             continue
         source = snapshot.contents[path].decode("utf-8")
-        for statement in plain_imports(source, code_mask(source)):
+        for statement in plain_imports(source):
             name = statement.module
             stem = path.parent.joinpath(*name.split("."))
             local = {stem.with_suffix(suffix) for suffix in _SOURCE_SUFFIXES} & snapshot.contents.keys()

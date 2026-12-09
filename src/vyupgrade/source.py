@@ -11,10 +11,9 @@ from functools import lru_cache
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LONE_CR = re.compile(r"\r(?!\n)")
 _PLAIN_IMPORT = re.compile(
-    rf"^(?P<indent>[ \t]*)import[ \t]+"
+    rf"(?P<indent>[ \t]*)import[ \t]+"
     rf"(?P<module>{IDENT_RE.pattern}(?:[ \t]*\.[ \t]*{IDENT_RE.pattern})*)"
-    rf"(?P<alias>[ \t]+as[ \t]+(?P<alias_name>{IDENT_RE.pattern}))?(?=[ \t]*(?:#|\r?$))",
-    re.MULTILINE,
+    rf"(?P<alias>[ \t]+as[ \t]+(?P<alias_name>{IDENT_RE.pattern}))?",
 )
 
 
@@ -133,13 +132,19 @@ def span_is_code(mask: list[bool], start: int, end: int) -> bool:
     return start >= 0 and end <= len(mask) and all(mask[start:end])
 
 
-def plain_imports(source: str, mask: list[bool]) -> Iterator[PlainImport]:
-    """Find standalone `import` statements with offsets in the original text."""
-    for match in _PLAIN_IMPORT.finditer(lone_cr_as_lf(source)):
-        if span_is_code(mask, *match.span()):
+def plain_imports(source: str) -> Iterator[PlainImport]:
+    """Find single-line standalone imports in the original text."""
+    offsets = line_offsets(source)
+    for first, last in logical_statements(source):
+        line = first.start[0]
+        if first.string != "import" or last.end[0] != line:
+            continue
+        start = offsets[line - 1]
+        end = start + last.end[1]
+        if match := _PLAIN_IMPORT.fullmatch(source, start, end):
             yield PlainImport(
-                start=match.start(),
-                end=match.end(),
+                start=start,
+                end=end,
                 module="".join(match["module"].split()),
                 indent=match["indent"],
                 alias=match["alias"] or "",

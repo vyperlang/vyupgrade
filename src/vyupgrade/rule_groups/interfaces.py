@@ -1026,7 +1026,7 @@ def _absolute_relative_imports(
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
-    for statement in plain_imports(source, rule_context.code_mask):
+    for statement in plain_imports(source):
         module = statement.module
         package, _, name = module.rpartition(".")
         line = line_number(source, statement.start)
