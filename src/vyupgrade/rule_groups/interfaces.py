@@ -24,6 +24,7 @@ from ..source import (
     line_number,
     logical_statement_tokens,
     lone_cr_as_lf,
+    plain_imports,
     replace_identifier,
     split_top_level_arg_spans,
     span_is_code,
@@ -1015,37 +1016,31 @@ def _absolute_relative_imports(
     source = rule_context.source
     path = rule_context.path
     config = rule_context.config
+    if path is None:
+        return source, [], []
     sibling_imports = rule_context.compiler_facts.sibling_imports
     observed = sibling_imports.confirmed | sibling_imports.contested
-    if path is None or (not observed and not _nested_under_config_path(path, config)):
+    nested = _nested_under_config_path(path, config)
+    if not observed and not nested:
         return source, [], []
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
-    for match in re.finditer(
-        r"^import[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]+as[ \t]+[A-Za-z_][A-Za-z0-9_]*)?"
-        r"(?=[ \t]*(?:#|\r?$))",
-        lone_cr_as_lf(source),
-        re.MULTILINE,
-    ):
-        module = match.group(1)
-        if not span_is_code(rule_context.code_mask, *match.span()):
-            continue
+    for match in plain_imports(source, rule_context.code_mask):
+        module = match["module"]
+        package, _, name = module.rpartition(".")
         line = line_number(source, match.start())
-        if (
-            rule_context.is_enabled("VY132")
-            and module in sibling_imports.confirmed
-        ):
-            before = match.group()
-            edits.append(TextEdit(match.start(), match.start(), "from . "))
+        if rule_context.is_enabled("VY132") and module in sibling_imports.confirmed:
+            alias = match["alias"] if match["alias_name"] not in {None, name} else ""
+            after = f"{match['indent']}from .{package} import {name}{alias}"
+            edits.append(TextEdit(match.start(), match.end(), after))
             fixes.append(Fix(
-                "VY132", line, "made a compiler-resolved sibling import relative",
-                before, f"from . {before}",
+                "VY132", line, "made a compiler-resolved local import relative", match.group(), after,
             ))
-        elif module != "math" or module in observed:
+        elif module in observed or (nested and not package and module != "math"):
             diagnostics.append(Diagnostic(
                 "VYD015", line,
-                "nested module uses bare import; 0.4.1 disallows implicit relative imports, review as 'from . import ...'",
+                f"review import of {module}; use 'from .{package} import {name}' if it is file-relative",
             ))
     return apply_edits(source, edits), fixes, diagnostics
 

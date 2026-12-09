@@ -16,28 +16,51 @@ import tempfile
 import traceback
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TypedDict
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
+_RELEASE_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 _MANAGED_WORKER_ARGUMENT = "--managed-compiler-worker"
 SOURCE_VALIDATION_ARGUMENT = "--source-validation"
 INTERFACE_AST_FORMAT = "interface_ast_v1"
-LEGACY_IMPORT_FORMAT = "legacy_bare_imports_v1"
+IMPORT_PROBE_FORMAT = "source_imports_v1"
 SOURCE_EVIDENCE_FORMATS = {
     "0.3.10": "external_calls_v1",
-    "0.4.0": LEGACY_IMPORT_FORMAT,
     "0.4.3": INTERFACE_AST_FORMAT,
     "0.5.0a3": "annotated_ast",
     "0.5.0b1": "annotated_ast",
 }
 
 
-@dataclass(frozen=True)
-class LegacyBareImport:
+class _ImportBindingPayload(TypedDict):
     importer: str
     name: str
-    binding: str
-    binding_sha256: str
+    target: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ImportBinding:
+    importer: str
+    name: str
+    target: str
+    sha256: str
+
+
+class ImportInventoryPayload(TypedDict):
+    modules: dict[str, str]
+    imports: list[_ImportBindingPayload]
+
+
+@dataclass(frozen=True)
+class ImportInventory:
+    modules: dict[str, str]
+    imports: tuple[ImportBinding, ...]
+
+    @classmethod
+    def from_payload(cls, payload: ImportInventoryPayload) -> ImportInventory:
+        return cls(payload["modules"], tuple(ImportBinding(**binding) for binding in payload["imports"]))
 
 
 def main() -> None:
@@ -100,6 +123,9 @@ def main() -> None:
     if source_validation:
         command = source_validation_command(command, resolved_compiler)
     capability = SOURCE_EVIDENCE_FORMATS.get(resolved_compiler)
+    release = _RELEASE_PATTERN.match(resolved_compiler)
+    if IMPORT_PROBE_FORMAT in requested and release and tuple(map(int, release.groups())) >= (0, 4, 0):
+        capability = IMPORT_PROBE_FORMAT
     try:
         process = (
             _run_managed_compiler(
@@ -153,7 +179,7 @@ def main() -> None:
 
 def source_validation_command(command: list[str], resolved_compiler: str | None) -> list[str]:
     """Select source outputs after identifying the compiler that will run."""
-    release = re.match(r"^(\d+)\.(\d+)\.(\d+)", resolved_compiler or "")
+    release = _RELEASE_PATTERN.match(resolved_compiler or "")
     if release is None or tuple(map(int, release.groups())) >= (0, 2, 16):
         return command
     index = command.index("-f", 1) + 1
@@ -330,8 +356,8 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
 
 
 def _collect_source_evidence(data, evidence_format):
-    if evidence_format == LEGACY_IMPORT_FORMAT:
-        return _legacy_bare_import_evidence(data)
+    if evidence_format == IMPORT_PROBE_FORMAT:
+        return asdict(_source_import_inventory(data))
     if evidence_format == "external_calls_v1":
         from vyper.evm.opcodes import anchor_evm_version
 
@@ -355,31 +381,28 @@ def _collect_source_evidence(data, evidence_format):
     return None
 
 
-def _legacy_bare_import_evidence(data):
+def _source_import_inventory(data) -> ImportInventory:
     from vyper.ast import Import
 
-    root = data.compilation_target
-    modules = (root, *data.input_bundle._cache._ast_of.values())
-    importers = {}
-    imports = []
-    for module in modules:
-        importer = str(module.resolved_path)
-        importers[importer] = hashlib.sha256(module.full_source_code.encode("utf-8")).hexdigest()
-        for node in module.get_children(Import):
-            if "." in node.name:
-                continue
-            binding = node._metadata["import_info"].compiler_input
-            imports.append(asdict(LegacyBareImport(
-                importer=importer,
-                name=node.name,
-                binding=str(binding.resolved_path),
-                binding_sha256=binding.sha256sum,
-            )))
-    return {
-        "source_sha256sum": importers[str(root.resolved_path)],
-        "importers": importers,
-        "imports": imports,
-    }
+    imports: list[ImportBinding] = []
+    resolved = getattr(data, "resolved_imports", None)
+    if resolved is None:  # Vyper 0.4.0 resolves imports during semantic analysis.
+        modules = (data.compilation_target, *data.input_bundle._cache._ast_of.values())
+        for module in modules:
+            for node in module.get_children(Import):
+                target = node._metadata["import_info"].compiler_input
+                imports.append(ImportBinding(
+                    str(module.resolved_path), node.name, str(target.resolved_path), target.sha256sum,
+                ))
+    else:
+        modules = resolved.seen
+    return ImportInventory(
+        {
+            str(module.resolved_path): hashlib.sha256(module.full_source_code.encode("utf-8")).hexdigest()
+            for module in modules
+        },
+        tuple(imports),
+    )
 
 
 def _external_calls_0310(compiler_data):
@@ -475,23 +498,24 @@ def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, obje
     }
 
 
-def explicit_compiler_version(executable: str) -> str:
-    process = subprocess.run(
-        [executable, "--version"],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if process.returncode != 0:
-        raise RuntimeError(process.stderr.strip() or process.stdout.strip() or "version query failed")
-    match = _VERSION_PATTERN.search(process.stdout)
-    if match is None:
-        raise RuntimeError("version query returned no version")
-    return match.group(0)
-
-
 def _resolved_compiler(command: list[str], managed: bool) -> tuple[str, dict[str, object]]:
-    version = importlib.metadata.version("vyper") if managed else explicit_compiler_version(command[0])
+    if managed:
+        version = importlib.metadata.version("vyper")
+    else:
+        process = subprocess.run(
+            [command[0], "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if process.returncode != 0:
+            raise RuntimeError(
+                process.stderr.strip() or process.stdout.strip() or "version query failed"
+            )
+        match = _VERSION_PATTERN.search(process.stdout)
+        if match is None:
+            raise RuntimeError("version query returned no version")
+        version = match.group(0)
     executable = (
         _managed_executable_identity("vyper")
         if managed

@@ -10,6 +10,11 @@ from functools import lru_cache
 
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LONE_CR = re.compile(r"\r(?!\n)")
+_PLAIN_IMPORT = re.compile(
+    rf"^(?P<indent>[ \t]*)import[ \t]+(?P<module>{IDENT_RE.pattern}(?:\.{IDENT_RE.pattern})*)"
+    rf"(?P<alias>[ \t]+as[ \t]+(?P<alias_name>{IDENT_RE.pattern}))?(?=[ \t]*(?:#|\r?$))",
+    re.MULTILINE,
+)
 
 
 @dataclass(frozen=True)
@@ -115,6 +120,13 @@ def _scan_source(source: str) -> tuple[list[bool], bool]:
 
 def span_is_code(mask: list[bool], start: int, end: int) -> bool:
     return start >= 0 and end <= len(mask) and all(mask[start:end])
+
+
+def plain_imports(source: str, mask: list[bool]) -> Iterator[re.Match[str]]:
+    """Find standalone `import` statements with offsets in the original text."""
+    for match in _PLAIN_IMPORT.finditer(lone_cr_as_lf(source)):
+        if span_is_code(mask, *match.span()):
+            yield match
 
 
 def line_starts_in_code(source: str, mask: list[bool], offset: int) -> bool:

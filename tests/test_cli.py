@@ -37,7 +37,7 @@ def passing_compiler(monkeypatch):
         config: Config,
         overlay=None,
     ) -> CompileResult:
-        return CompileResult("passed", artifacts={**VALIDATION_ARTIFACTS, "bytecode": "0x00"})
+        return CompileResult("passed", artifacts=VALIDATION_ARTIFACTS)
 
     monkeypatch.setattr(engine, "compile_source_file", compile_source_file)
     monkeypatch.setattr(engine, "compile_target_source", compile_target_source)
@@ -1943,9 +1943,7 @@ def test_overlay_layout_conflict_exits_4(tmp_path: Path, passing_compiler, capsy
     first.write_text("#pragma version 0.4.3\nVALUE: constant(uint256) = 1\n")
     second.write_text("#pragma version 0.4.3\nVALUE: constant(uint256) = 2\n")
 
-    code = main([
-        str(first), str(second), "--include-dependencies", "--closure-output", str(tmp_path / "output"),
-    ])
+    code = main([str(first), str(second), "--include-dependencies"])
 
     assert code == 4
     stderr = capsys.readouterr().err

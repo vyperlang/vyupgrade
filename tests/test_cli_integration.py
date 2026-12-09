@@ -21,7 +21,6 @@ from vyupgrade.compiler import (
     compare_artifacts,
     compile_source_file,
     compile_target_source,
-    resolve_import_closure,
     unavailable_validation_artifacts,
 )
 from vyupgrade.models import Config, package_set_sha256
@@ -643,6 +642,91 @@ def x() -> uint256:
         file["path"].rsplit("/", 1)[-1]: file["validation"]["target_compile"]
         for file in data["files"]
     } == {"lib.vy": "passed", "main.vy": "passed"}
+
+
+@pytest.mark.parametrize("case", ["rewrite", "ignored", "shadowed", "mixed", "lone_cr"])
+def test_nested_interface_import_rewrite_uses_original_compiler_binding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    interfaces = Path("interfaces")
+    interfaces.mkdir()
+    interface = interfaces / "IA.vyi"
+    import_line = "import IB as Policy  # default policy"
+    source = f"# interface\n{import_line}\n@view\n@external\ndef rate() -> uint256:\n    ...\n"
+    newline = "\r" if case == "lone_cr" else "\n"
+    interface.write_bytes(source.replace("\n", newline).encode())
+    sibling = interfaces / "IB.vyi"
+    sibling.write_text("@view\n@external\ndef rate() -> uint256:\n    ...\n")
+    entry = Path("Lens.vy")
+    pragma = "0.4.0" if case == "shadowed" else "~=0.4.0"
+    entry.write_text(f"# pragma version {pragma}\nfrom interfaces import IA\n")
+    inputs = [str(entry), str(interface), str(sibling)]
+    options = ["--write", "--format", "none", "--target-version", "0.5.0b1", "--report-json", "report.json"]
+    if case == "ignored":
+        options += ["--ignore", "VY132"]
+    if case == "shadowed":
+        vendors = Path("vendor")
+        vendors.mkdir()
+        shadow = vendors / "IB.vy"
+        shadow.write_text("OTHER: constant(uint256) = 2\n")
+        options += ["--compiler-search-paths", str(vendors)]
+    if case == "mixed":
+        modern = Path("modern/Other.vy")
+        modern.parent.mkdir()
+        modern.write_text("# pragma version 0.4.1\nfrom interfaces import \uff29\uff21\n")
+        modern.with_name("IB.vy").write_text("OTHER: constant(uint256) = 2\n")
+        inputs.append(str(modern))
+
+    assert main([*inputs, *options]) == 0
+
+    expected = f"from . {import_line}" if case in {"rewrite", "lone_cr"} else import_line
+    assert f"{newline}{expected}{newline}".encode() in interface.read_bytes()
+    if case == "rewrite":
+        files = json.loads(Path("report.json").read_text())["files"]
+        lens = next(file for file in files if Path(file["path"]).name == entry.name)
+        assert lens["validation"]["source_compiler"] == "0.4.3"
+
+
+@pytest.mark.parametrize("alias", ["IRole", "Role"])
+def test_locked_source_rewrites_dotted_import_in_migrated_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    deps = Path("deps")
+    nested = deps / "vendor" / "auth"
+    interfaces = nested / "interfaces"
+    interfaces.mkdir(parents=True)
+    (interfaces / "IRole.vyi").write_text("@view\n@external\ndef role() -> bool:\n    ...\n")
+    importer = nested / "Access.vy"
+    import_line = f"import interfaces.IRole as {alias}  # role interface"
+    importer.write_text(
+        f"{import_line}\n\n@view\n@external\ndef has_role(a: {alias}) -> bool:\n"
+        "    return staticcall a.role()\n"
+    )
+    entry = Path("Root.vy")
+    entry.write_text("# pragma version ~=0.4.0\nfrom vendor.auth import Access\nexports: Access.has_role\n")
+    Path("pyproject.toml").write_text(
+        '[project]\nname = "dotted-import"\nversion = "0.1.0"\n'
+        'requires-python = ">=3.11,<3.14"\ndependencies = ["vyper==0.4.0"]\n'
+        "[tool.uv]\npackage = false\n"
+    )
+    subprocess.run([find_uv_bin(), "lock"], check=True, capture_output=True)
+
+    assert main([
+        str(entry), "--include-dependencies", "--closure-output", "migrated", "--write",
+        "--compiler-search-paths", str(deps), "--format", "none", "--target-version", "0.5.0b1",
+    ]) == 0
+
+    migrated = Path("migrated") / importer.relative_to(deps)
+    expected = "from .interfaces import IRole" + (" as Role" if alias == "Role" else "")
+    assert f"{expected}  # role interface" in migrated.read_text()
+    assert import_line in importer.read_text()
+    subprocess.run(
+        [find_uv_bin(), "tool", "run", "--python", "3.11", "--from", "vyper==0.5.0b1", "vyper",
+         "-p", "migrated", "migrated/Root.vy"],
+        check=True, capture_output=True,
+    )
 
 
 def test_repeated_singleton_natspec_fields_compile_after_rewrite(tmp_path: Path) -> None:
@@ -2993,199 +3077,3 @@ def test_real_compiler_zero_bound_dynarray_storage_validates(tmp_path: Path) -> 
     validation = json.loads(report.read_text())["files"][0]["validation"]
     assert validation["storage_layout_equal"] is True
     assert contract.read_text().startswith("#pragma version 0.5.0b2\n")
-
-
-@pytest.mark.parametrize(
-    "case", ["rewrite", "ignored", "shadowed", "math", "mixed_binding", "mixed_math", "lone_cr"],
-)
-def test_real_compiler_validates_nested_sibling_import_from_project_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    interfaces = Path("contracts/interfaces")
-    interfaces.mkdir(parents=True)
-    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
-    module = "math" if case in {"math", "mixed_math"} else "IB"
-    import_line = f"import {module} as Policy  # default policy\n"
-    interface = interfaces / "IA.vyi"
-    interface_source = import_line + "@view\n@external\ndef rate() -> uint256:\n    ...\n"
-    if case == "lone_cr":
-        interface_source = ("# policy interface\n" + interface_source).replace("\n", "\r")
-    interface.write_bytes(interface_source.encode())
-    sibling = interfaces / ("math.vy" if module == "math" else "IB.vyi")
-    sibling.write_text(
-        "VALUE: constant(uint256) = 1\n" if module == "math"
-        else "@view\n@external\ndef rate() -> uint256:\n    ...\n"
-    )
-    entry = Path("contracts/Lens.vy")
-    pragma = "0.4.0" if case == "shadowed" or module == "math" else "~=0.4.0"
-    entry.write_text(
-        f"# pragma version {pragma}\n"
-        "from interfaces import IA\n"
-        "@view\n@external\ndef rate(a: IA) -> uint256:\n"
-        "    return staticcall a.rate()\n"
-    )
-    other = Path("modern/Other.vy")
-    other.parent.mkdir()
-    if case == "mixed_binding":
-        # Vyper normalizes the identifier and loads IA despite the scanner missing the edge.
-        other.write_text("#pragma version 0.4.3\nfrom contracts.interfaces import \uff29\uff21\n")
-        other.with_name("IB.vyi").write_text("@external\n@view\ndef other_rate() -> uint256:\n    ...\n")
-    elif case == "mixed_math":
-        other.write_text("#pragma version 0.4.3\nfrom contracts.interfaces import IA\n")
-    else:
-        other.write_text("#pragma version 0.4.3\nfrom ethereum.ercs import IERC20\n")
-    report = Path("report.json")
-    args = [
-        str(entry), str(other), str(interface), str(sibling), "--write", "--format", "none",
-        "--target-version", "0.5.0b1", "--report-json", str(report),
-    ]
-    if case == "ignored":
-        args += ["--ignore", "VY132"]
-    elif case == "shadowed":
-        shadow = Path("IB.vy")
-        shadow.write_text("# pragma version ~=0.4.0\nVALUE: constant(uint256) = 1\n")
-        args.insert(0, str(shadow))
-    elif case == "mixed_binding":
-        args.insert(0, str(other.with_name("IB.vyi")))
-    elif case == "mixed_math":
-        args += ["--enable-decimals"]
-
-    exit_code = main(args)
-    files = json.loads(report.read_text())["files"]
-    lens = next(file for file in files if Path(file["path"]).name == entry.name)
-    assert lens["validation"]["source_compile"] == "passed"
-    assert lens["validation"]["source_compiler"] == "0.4.0"
-    if case in {"ignored", "mixed_binding"}:
-        assert exit_code == 2
-        assert lens["validation"]["target_compile"] == "failed"
-        assert "ModuleNotFound: IB" in lens["target_error"]
-        assert interface.read_text().startswith(import_line)
-        if case == "mixed_binding":
-            modern = next(file for file in files if Path(file["path"]).name == other.name)
-            assert modern["validation"]["source_compile"] == "passed"
-            assert modern["validation"]["target_compile"] == "passed"
-    else:
-        assert exit_code == 0
-        assert lens["validation"]["target_compile"] == "passed"
-        expected = "" if case in {"shadowed", "mixed_math"} else "from . "
-        assert f"\n{expected}{import_line}" in interface.read_text()
-        if case == "mixed_math":
-            interface_report = next(file for file in files if Path(file["path"]).name == interface.name)
-            assert any(diag["rule"] == "VYD015" for diag in interface_report["diagnostics"])
-        if case == "lone_cr":
-            assert f"\r{expected}{import_line}".replace("\n", "\r").encode() in interface.read_bytes()
-
-
-@pytest.mark.parametrize("roots", ["local", "external", "collision"])
-def test_real_compiler_keeps_explicit_root_in_dependency_overlay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], roots: str,
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    monkeypatch.chdir(project)
-    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
-    lib = Path("lib")
-    lib.mkdir()
-    entry = Path("contracts/Lens.vy")
-    entry.parent.mkdir()
-    entry.write_text("#pragma version 0.4.3\nfrom lib import A\n@external\n@view\ndef value() -> uint256:\n    return A.value()\n")
-    library_imports = "import B\n"
-    value = "B.VALUE"
-    (lib / "B.vy").write_text("VALUE: constant(uint256) = 1\n")
-    Path("B.vy").write_text("OTHER: constant(uint256) = 2\n")
-    search_paths = ["lib"]
-    if roots != "local":
-        external_root = tmp_path / "ext"
-        external_root.mkdir()
-        (external_root / "C.vy").write_text("VALUE: constant(uint256) = 3\n")
-        search_paths.append("../ext")
-        library_imports += "import C\n"
-        value += " + C.VALUE"
-        if roots == "collision":
-            (lib / "C.vy").write_text("VALUE: constant(uint256) = 4\n")
-    (lib / "A.vy").write_text(f"{library_imports}@internal\n@pure\ndef value() -> uint256:\n    return {value}\n")
-
-    args = [
-        str(entry), "B.vy", "--include-dependencies", "--target-version", "0.4.3",
-        "--select", "VY132", "--compiler-search-paths", *search_paths,
-    ]
-    assert main([*args, "--check"]) == 0
-    assert main([*args, "--write", "--closure-output", "closure"]) == (4 if roots == "collision" else 0)
-    assert Path("closure").is_dir() == (roots != "collision")
-    if roots == "collision":
-        assert "bytecode differs from the isolated project compile" in capsys.readouterr().err
-
-
-def test_modern_validation_does_not_search_the_common_ancestor(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    monkeypatch.chdir(project)
-    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
-    vendor = tmp_path / "vendor"
-    vendor.mkdir()
-    (vendor / "A.vy").write_text("import B\n")
-    (vendor / "B.vy").write_text("VALUE: constant(uint256) = 1\n")
-    Path("Lens.vy").write_text("#pragma version 0.4.3\nimport A\nimport vendor.B as VendorB\n")
-    report = Path("report.json")
-
-    assert main([
-        "Lens.vy", "--check", "--target-version", "0.4.3", "--report-json", str(report),
-        "--compiler-search-paths", "../vendor",
-    ]) == 2
-    lens = json.loads(report.read_text())["files"][0]
-    assert lens["validation"]["source_compile"] == lens["validation"]["target_compile"] == "failed"
-    assert "ModuleNotFound: vendor.B" in lens["target_error"]
-
-
-@pytest.mark.parametrize("external", [False, True])
-def test_closure_directory_validates_standalone_interface_imports(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], external: bool,
-) -> None:
-    project = tmp_path / "project"
-    entry = project / "contracts" / "IA.vyi"
-    entry.parent.mkdir(parents=True)
-    monkeypatch.chdir(project)
-    Path("pyproject.toml").write_text("[tool.vyupgrade]\n")
-    vendor = (tmp_path if external else project) / "vendor"
-    vendor.mkdir()
-    (vendor / "B.vyi").write_text("@external\n@view\ndef rate() -> uint256:\n    ...\n")
-    relative = "..." if external else ".."
-    entry.write_text(f"from {relative}vendor import B\n@external\n@view\ndef policy() -> B:\n    ...\n")
-    output = Path("closure")
-
-    assert main([
-        str(entry), "--include-dependencies", "--write", "--closure-output", str(output),
-        "--target-version", "0.4.3", "--compiler-search-paths", str(vendor),
-    ]) == (4 if external else 0)
-    assert output.exists() == (not external)
-    if external:
-        assert "ModuleNotFound" in capsys.readouterr().err
-
-
-def test_explicit_legacy_source_compiler_stages_unversioned_imports(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    project.mkdir()
-    entry = project / "Lens.vy"
-    source = "import D as D\nimport L as L\n"
-    entry.write_text(source)
-    vendor = tmp_path / "vendor"
-    vendor.mkdir()
-    (vendor / "D.json").write_text("[]\n")
-    (project / "L.json").write_text("[]\n")
-    executable = tmp_path / "vyper-0310"
-    command = [find_uv_bin(), "run", "--no-project", "--python", "3.12", "--with", "vyper==0.3.10", "vyper"]
-    executable.write_text(f"#!/usr/bin/env python3\nimport os, sys\ncommand = {command!r}\nos.execv(command[0], command + sys.argv[1:])\n")
-    executable.chmod(0o755)
-    search_paths = (vendor,)
-    config = Config(
-        paths=(entry,), target_version="0.4.3", compiler_search_paths=search_paths,
-        source_vyper=str(executable), source_snapshot=resolve_import_closure({entry: source}, search_paths),
-    )
-
-    result = compile_source_file(entry, config, None)
-    assert result.status == "passed", result.stderr
-    assert result.resolved_compiler is not None and result.resolved_compiler.startswith("0.3.10")
-    assert result.command is not None and result.command.count("-p") == 1

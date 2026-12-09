@@ -1,0 +1,106 @@
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from packaging.version import Version
+
+from .compiler import CompileResult, ImportClosure, observe_source_imports
+from .models import Config, SiblingImportBindings
+from .source import code_mask, plain_imports
+from .versions import known_versions_satisfying, parse_version
+
+
+_LEGACY_IMPORT_VERSION = Version("0.4.0")
+_SOURCE_SUFFIXES = (".vy", ".vyi")
+
+
+@dataclass(frozen=True)
+class ImportConsumer:
+    path: Path
+    spec: str | None
+    validation: CompileResult
+
+    @property
+    def legacy_fallback(self) -> bool:
+        return (
+            self.validation.compiler_authority not in {"project-lock", "project-manifest", "explicit-executable"}
+            and _LEGACY_IMPORT_VERSION in known_versions_satisfying(self.spec)
+        )
+
+
+@dataclass(frozen=True)
+class _ConsumerVote:
+    sources: frozenset[Path]
+    bindings: dict[Path, set[str]]
+
+
+def plan_sibling_imports(
+    snapshot: ImportClosure,
+    config: Config,
+    consumers: Iterable[ImportConsumer],
+    planned_paths: Iterable[Path],
+) -> dict[Path, SiblingImportBindings]:
+    consumers = tuple(consumers)
+    if config.source_vyper or not any(
+        consumer.validation.resolved_compiler == str(_LEGACY_IMPORT_VERSION) or consumer.legacy_fallback
+        for consumer in consumers
+    ):
+        return {}
+    possible = _local_import_candidates(snapshot, planned_paths)
+    if not possible:
+        return {}
+
+    candidates: dict[Path, set[str]] = {}
+    votes: list[_ConsumerVote] = []
+    for consumer in consumers:
+        entry = consumer.path.resolve()
+        version = parse_version(consumer.validation.resolved_compiler)
+        observation = (
+            observe_source_imports(
+                consumer.path, config, snapshot, str(version),
+                legacy_fallback=version != _LEGACY_IMPORT_VERSION and consumer.legacy_fallback,
+            )
+            if version is not None and version >= _LEGACY_IMPORT_VERSION
+            else None
+        )
+        if observation is None:
+            votes.append(_ConsumerVote(snapshot.staged_sources(entry), {}))
+            continue
+        bindings: dict[Path, set[str]] = {}
+        for binding in observation.bindings:
+            importer = Path(binding.importer)
+            local = possible.get(importer, {}).get(binding.name, ())
+            if Path(binding.target) in local:
+                bindings.setdefault(importer, set()).add(binding.name)
+                if importer.parent not in observation.absolute_roots:
+                    candidates.setdefault(importer, set()).add(binding.name)
+        votes.append(_ConsumerVote(observation.sources, bindings))
+
+    agreed = {path: names.copy() for path, names in candidates.items()}
+    for vote in votes:
+        for importer in agreed.keys() & vote.sources:
+            agreed[importer].intersection_update(vote.bindings.get(importer, ()))
+    return {
+        path: SiblingImportBindings(frozenset(agreed[path]), frozenset(names - agreed[path]))
+        for path, names in candidates.items()
+    }
+
+
+def _local_import_candidates(
+    snapshot: ImportClosure, paths: Iterable[Path]
+) -> dict[Path, dict[str, set[Path]]]:
+    possible: dict[Path, dict[str, set[Path]]] = {}
+    for importer in paths:
+        path = snapshot.captured_path(importer)
+        if path is None:
+            continue
+        source = snapshot.contents[path].decode("utf-8")
+        for match in plain_imports(source, code_mask(source)):
+            name = match["module"]
+            stem = path.parent.joinpath(*name.split("."))
+            local = {stem.with_suffix(suffix) for suffix in _SOURCE_SUFFIXES} & snapshot.contents.keys()
+            if local:
+                possible.setdefault(path, {})[name] = local
+    return possible

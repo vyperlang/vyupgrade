@@ -21,6 +21,7 @@ from .compiler import (
     target_overlay,
     unavailable_validation_artifacts,
 )
+from .import_migration import ImportConsumer, plan_sibling_imports
 from .interfaces import split_interfaces_to_vyi
 from .models import (
     CompileAttempt,
@@ -34,7 +35,6 @@ from .models import (
     FileReport,
     GeneratedFile,
     RewriteResult,
-    SiblingImportBindings,
     ValidationDecision,
     TargetFailureOrigin,
     ValidationAttestation,
@@ -194,9 +194,18 @@ def prepare_migrations(
             ],
             config,
         )
-    sibling_imports = (
-        _sibling_import_bindings(snapshot, compilations) if snapshot is not None else {}
-    )
+    sibling_imports = {}
+    if snapshot is not None and any(_rule_enabled(code, None, config) for code in ("VY132", "VYD015")):
+        sibling_imports = plan_sibling_imports(
+            snapshot,
+            config,
+            (
+                ImportConsumer(request.path, version, result)
+                for request, _, version, result in compilations
+                if request.role == "project" and request.path.suffix == ".vy"
+            ),
+            (request.path for request in request_list),
+        )
     files: list[MigrationFile] = []
     for request, attempt, source_version, source_compile in compilations:
         contextual_validation = request.role == "dependency"
@@ -207,9 +216,8 @@ def prepare_migrations(
         facts = CompilerFacts.from_artifacts(
             source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None
         )
-        facts = replace(
-            facts, sibling_imports=sibling_imports.get(request.path.resolve(), SiblingImportBindings())
-        )
+        if (sibling_binding := sibling_imports.get(request.path.resolve())) is not None:
+            facts = replace(facts, sibling_imports=sibling_binding)
         interface_wildcards = wildcard_plans.get(request.path.resolve())
         if interface_wildcards is None:
             rewrite = apply_rules(request.original, file_config, request.path, compiler_facts=facts)
@@ -303,41 +311,6 @@ def prepare_migrations(
     return MigrationBatch(files, generated, snapshot)
 
 
-def _sibling_import_bindings(
-    snapshot: ImportClosure,
-    compilations: list[tuple[MigrationRequest, SourceCompileAttempt | None, str | None, CompileResult]],
-) -> dict[Path, SiblingImportBindings]:
-    candidates: dict[Path, set[str]] = {}
-    evidence_by_consumer: dict[Path, dict[Path, set[str]]] = {}
-    for request, _, _, result in compilations:
-        if request.role != "project" or result.status != "passed":
-            continue
-        local: dict[Path, set[str]] = {}
-        for evidence in result.legacy_bare_imports:
-            importer, binding = Path(evidence.importer), Path(evidence.binding)
-            if binding.parent == importer.parent and binding.stem == evidence.name:
-                local.setdefault(importer, set()).add(evidence.name)
-                if importer.parent != snapshot.layout_root(importer):
-                    candidates.setdefault(importer, set()).add(evidence.name)
-        evidence_by_consumer[request.path] = local
-    agreed = {path: names.copy() for path, names in candidates.items()}
-    for request, _, _, result in compilations:
-        if not agreed or request.role != "project" or request.path.suffix != ".vy":
-            continue
-        local = evidence_by_consumer.get(request.path, {})
-        observed = result.loaded_sources
-        if observed is None:
-            entry = snapshot.captured_path(request.path)
-            assert entry is not None
-            observed = snapshot.staged_sources(entry)
-        for importer in agreed.keys() & observed:
-            agreed[importer].intersection_update(local.get(importer, ()))
-    return {
-        path: SiblingImportBindings(frozenset(agreed[path]), frozenset(names - agreed[path]))
-        for path, names in candidates.items()
-    }
-
-
 def _target_scopes(
     batch: MigrationBatch,
     target_sources: dict[Path, str],
@@ -393,7 +366,9 @@ def validate_migrations(
     has_dependencies = batch.snapshot is not None and bool(batch.snapshot.dependencies)
     with ExitStack() as overlays:
         shared_overlay = None
-        if config.include_dependencies and target_sources and config.closure_output is not None:
+        if config.include_dependencies and target_sources and (
+            len(scopes) > 1 or config.closure_output is not None
+        ):
             # Closure output uses one import-root-relative layout for all projects.
             try:
                 shared_overlay = overlays.enter_context(target_overlay(
@@ -408,6 +383,8 @@ def validate_migrations(
         if shared_overlay is not None and config.closure_output is not None:
             retained = stage_retained_closure_inputs(config.closure_output, shared_overlay.root)
             batch.retained_closure_inputs = retained
+            if not retained.files and len(scopes) == 1:
+                shared_overlay = None
         for files, generated, sources, snapshot in scopes:
             _validate_target_scope(
                 files, generated, sources, snapshot, config, has_dependencies, shared_overlay
@@ -436,8 +413,19 @@ def _validate_target_scope(
         sources,
         config.target_version,
         config.compiler_search_paths,
+        include_dependencies=config.include_dependencies,
         snapshot=snapshot,
     ) as overlay:
+        shared_view = None
+        if shared_overlay is not None:
+            assert overlay is not None
+            shared_view = replace(
+                shared_overlay,
+                search_paths=tuple(
+                    shared_overlay.root / path.relative_to(overlay.root)
+                    for path in overlay.search_paths
+                ),
+            )
         for migration in files:
             if migration.report.validation_mode == "consumer-roots":
                 continue
@@ -455,9 +443,9 @@ def _validate_target_scope(
                 config,
                 overlay,
             )
-            if shared_overlay is not None:
+            if shared_view is not None and migration.path.suffix == ".vy":
                 _check_shared_target(
-                    migration.path, sources[migration.path], config, target_compile, shared_overlay
+                    migration.path, sources[migration.path], config, target_compile, shared_view
                 )
             migration.target_compile = target_compile
             _record_target_compile(
@@ -496,15 +484,12 @@ def _validate_target_scope(
             )
 
         for migration in generated:
-            path = migration.file.path
             target_compile = compile_target_source(
-                path,
-                sources[path],
+                migration.file.path,
+                sources[migration.file.path],
                 config,
                 overlay,
             )
-            if shared_overlay is not None:
-                _check_shared_target(path, sources[path], config, target_compile, shared_overlay)
             migration.target_compile = target_compile
             _record_target_compile(
                 migration.report,
@@ -528,12 +513,11 @@ def _check_shared_target(
         raise OverlayLayoutConflictError(
             f"cannot export a shared closure for {path}: {shared.stderr or shared.status}"
         )
-    if path.suffix == ".vy":
-        bytecode = (isolated.artifacts or {}).get("bytecode")
-        if not isinstance(bytecode, str) or bytecode != (shared.artifacts or {}).get("bytecode"):
-            raise OverlayLayoutConflictError(
-                f"cannot export a shared closure for {path}: bytecode differs from the isolated project compile"
-            )
+    bytecode = (isolated.artifacts or {}).get("bytecode")
+    if not isinstance(bytecode, str) or bytecode != (shared.artifacts or {}).get("bytecode"):
+        raise OverlayLayoutConflictError(
+            f"cannot export a shared closure for {path}: bytecode differs from the isolated project compile"
+        )
     compared = compare_validation_artifacts(isolated, shared)
     if False in compared.equalities:
         raise OverlayLayoutConflictError(

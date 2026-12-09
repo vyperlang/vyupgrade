@@ -29,12 +29,13 @@ from uv import find_uv_bin
 
 from .ast_facts import compiler_source_sha256, iter_nodes
 from .compiler_runner import (
+    IMPORT_PROBE_FORMAT,
     INTERFACE_AST_FORMAT,
-    LEGACY_IMPORT_FORMAT,
-    LegacyBareImport,
+    ImportBinding,
+    ImportInventory,
+    ImportInventoryPayload,
     SOURCE_EVIDENCE_FORMATS,
     SOURCE_VALIDATION_ARGUMENT,
-    explicit_compiler_version,
     source_validation_command,
 )
 from .models import (
@@ -153,8 +154,13 @@ class CompileResult:
     completion_status: CompletionStatus = "not-started"
     exit_status: ExitStatus = dataclass_field(default_factory=lambda: ExitStatus(None))
     validated_sources: tuple[ContentIdentity, ...] = ()
-    legacy_bare_imports: tuple[LegacyBareImport, ...] = ()
-    loaded_sources: frozenset[Path] | None = None
+
+
+@dataclass(frozen=True)
+class SourceImportObservation:
+    sources: frozenset[Path]
+    absolute_roots: frozenset[Path]
+    bindings: tuple[ImportBinding, ...]
 
 
 @dataclass(frozen=True)
@@ -228,16 +234,14 @@ class ImportClosure:
                     return member
         return None
 
-    def staged_sources(self, entry: Path) -> set[Path]:
-        entry_root = self.layout_root(entry)
-        same_root = {path for path in self.roots if self._layout_roots[path] == entry_root}
-        return _reachable_imports(same_root | {entry}, self._imports)
-
     def layout_root(self, path: Path) -> Path:
         member = self.captured_path(path)
         if member is None:
             raise ValueError(f"source is outside the captured import closure: {path}")
         return self._layout_roots[member]
+
+    def staged_sources(self, entry: Path) -> frozenset[Path]:
+        return frozenset(_entry_closure(self, entry).contents)
 
     def captured_path(self, path: Path) -> Path | None:
         if path in self.contents:
@@ -362,30 +366,20 @@ def _restore_compile_error_paths(
 
 @contextmanager
 def _source_compile_path(
-    path: Path, config: Config, source_version: str | None
+    path: Path, config: Config
 ) -> Iterator[tuple[Path, Config, Mapping[Path, Path]]]:
-    if config.source_version is None:
-        config = replace(config, source_version=source_version)
     if config.source_snapshot is None:
         yield path, config, {path.resolve(): path}
         return
-    staging_version = compiler_version_for_spec(source_version) or "0.4.3"
-    if config.source_vyper:
-        try:
-            explicit_version = explicit_compiler_version(config.source_vyper)
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            pass  # The compiler adapter reports version query failures.
-        else:
-            staging_version = explicit_version
-            config = replace(config, source_version=explicit_version)
     snapshot = config.source_snapshot
     entry = snapshot.captured_path(path) or path.resolve()
     snapshot = _entry_closure(snapshot, entry)
     with target_overlay(
         {entry: snapshot.contents[entry].decode("utf-8")},
-        staging_version,
+        config.target_version,
         snapshot.search_roots,
         snapshot=snapshot,
+        include_dependencies=True,
     ) as overlay:
         assert overlay is not None
         compile_config = replace(
@@ -413,7 +407,9 @@ def _entry_closure(snapshot: ImportClosure, entry: Path) -> ImportClosure:
     Separate projects can use the same overlay-relative paths. Keep the entry's
     project inputs together so their imports still work if the scanner misses an edge.
     """
-    members = snapshot.staged_sources(entry)
+    entry_root = snapshot.layout_root(entry)
+    same_root = {path for path in snapshot.roots if snapshot._layout_roots[path] == entry_root}
+    members = _reachable_imports(same_root | {entry}, snapshot._imports)
     dependencies = tuple(sorted(members - {entry}))
     return replace(
         snapshot,
@@ -437,7 +433,7 @@ def _entry_closure(snapshot: ImportClosure, entry: Path) -> ImportClosure:
 def compile_source_file(path: Path, config: Config, source_version: str | None) -> CompileResult:
     if path.suffix != ".vy":
         return CompileResult("skipped")
-    with _source_compile_path(path, config, source_version) as (staged, compile_config, paths):
+    with _source_compile_path(path, config) as (staged, compile_config, paths):
         command, suppress_warnings = _prepare_command(
             config.source_vyper, source_version or infer_pragma(staged.read_text()), config.source_python
         )
@@ -452,8 +448,67 @@ def compile_source_file(path: Path, config: Config, source_version: str | None) 
         evidence = (result.artifacts or {}).get(INTERFACE_AST_FORMAT)
         if isinstance(evidence, dict):
             result = _with_interface_ast_paths(result, evidence, paths)
-        result = _source_import_evidence(result, config.source_snapshot, paths)
         return _restore_compile_error_paths(result, paths, path)
+
+
+def observe_source_imports(
+    path: Path,
+    config: Config,
+    snapshot: ImportClosure,
+    version: str,
+    *,
+    legacy_fallback: bool,
+) -> SourceImportObservation | None:
+    """Collect rewrite evidence with the compiler's ordinary import lookup."""
+    project_root = _nearest_project_root(path.parent)
+    roots = ((project_root,) if project_root is not None else ()) + snapshot.search_roots
+    search_args = [arg for root in reversed(dict.fromkeys(reversed(roots))) for arg in ("-p", str(root))]
+    process = _probe_source_imports(path, config, version, search_args)
+    if legacy_fallback and process.resolved_compiler == version and process.error_type == "ModuleNotFound":
+        version = "0.4.0"
+        process = _probe_source_imports(path, config, version, search_args)
+    if (
+        process.returncode != 0
+        or process.rewrite_evidence is None
+        or process.compiler_identity is None
+        or process.compiler_identity.version != version
+    ):
+        return None
+
+    payload = cast(dict[str, ImportInventoryPayload], process.rewrite_evidence)
+    inventory = ImportInventory.from_payload(payload[IMPORT_PROBE_FORMAT])
+    captured = {
+        module: digest for name, digest in inventory.modules.items()
+        if (module := Path(name)) in snapshot.contents
+    }
+    if path.resolve() not in captured or any(
+        compiler_source_sha256(snapshot.contents[module].decode("utf-8")) != digest
+        for module, digest in captured.items()
+    ):
+        return None
+    bindings = tuple(
+        binding for binding in inventory.imports
+        if Path(binding.importer) in captured and captured.get(Path(binding.target)) == binding.sha256
+    )
+    return SourceImportObservation(
+        frozenset(captured), frozenset((*roots, Path.cwd().resolve(), path.resolve().parent)), bindings
+    )
+
+
+def _probe_source_imports(
+    path: Path, config: Config, version: str, search_args: list[str]
+) -> _CompilerProcess:
+    command, _ = _prepare_command(None, version, config.source_python)
+    decimal_args = ("--enable-decimals",) if config.enable_decimals else ()
+    return _run_compiler_process(
+        [*command, "-f", "abi,ast", *search_args, *decimal_args, str(path.absolute())],
+        path,
+        project_compiler=True,
+        compiler_timeout=config.compiler_timeout,
+        network_timeout=config.network_timeout,
+        python_pin=config.source_python,
+        requested_evidence=(IMPORT_PROBE_FORMAT,),
+    )
 
 
 def compile_target_source(
@@ -507,7 +562,7 @@ def compile_target_source(
             path,
             source,
             compile_config,
-            (),
+            (path.parent,),
             suppress_warnings,
             environment_path=path,
         )
@@ -536,7 +591,7 @@ def compile_target_source(
             command,
             tmp_path,
             compile_config,
-            extra_paths=(),
+            extra_paths=(path.parent,),
             suppress_warnings=suppress_warnings,
             environment_path=path,
         )
@@ -591,7 +646,7 @@ def _compile_target_interface(
             command,
             harness_path,
             config,
-            extra_paths=extra_paths,
+            extra_paths=tuple(dict.fromkeys((path.parent, *extra_paths))),
             suppress_warnings=suppress_warnings,
             environment_path=environment_path,
         )
@@ -803,12 +858,8 @@ def materialize_target_overlay(
     contents.update({path: source.encode("utf-8") for path, source in resolved_sources.items()})
     paths: dict[Path, Path] = {}
     placed: dict[Path, Path] = {}
-    aliases = {} if include_dependencies else {
-        alias: member
-        for candidate, member in snapshot._import_candidates.items()
-        if member in contents and (alias := Path(os.path.abspath(candidate))) not in contents
-    }
-    common = Path(os.path.commonpath([snapshot.common_root, *(p.parent for p in (*contents, *aliases))]))
+    staged_search_paths: set[Path] = set()
+    common = Path(os.path.commonpath([str(snapshot.common_root), *(str(p.parent) for p in contents)]))
     for path, content in contents.items():
         if include_dependencies:
             relative = snapshot.layouts.get(path)
@@ -823,58 +874,23 @@ def materialize_target_overlay(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         paths[path] = target
-    for alias, original in aliases.items():
-        staged = root / alias.relative_to(common)
-        staged.parent.mkdir(parents=True, exist_ok=True)
-        staged.symlink_to(os.path.relpath(paths[original], staged.parent))
-    if version is not None and version < Version("0.4.0"):
-        staged_search_paths = (root,)
-    elif include_dependencies:
-        staged_search_paths = (root, *_flattened_search_roots(root, snapshot, paths))
-    else:
-        staged_search_paths = _staged_project_roots(snapshot, common, root)
+        staged_search_paths.add(target.parent)
+    if not include_dependencies:
+        for search_path in snapshot.import_roots:
+            if search_path.is_relative_to(common):
+                staged_root = root / search_path.relative_to(common)
+                if staged_root.is_dir():
+                    staged_search_paths.add(staged_root)
     configured = tuple(path.resolve() for path in search_paths)
     for source_root in snapshot.source_roots:
         if include_dependencies and source_root in configured:
             continue
-        staged_root = root if include_dependencies else root / source_root.relative_to(common)
         _copy_project_configs(
-            source_root, staged_root, excluded_roots=configured if include_dependencies else ()
+            source_root, root, excluded_roots=configured if include_dependencies else ()
         )
     return TargetOverlay(
         root=root, paths=MappingProxyType(paths), source_roots=snapshot.import_roots,
-        search_paths=staged_search_paths,
-    )
-
-
-def _flattened_search_roots(
-    root: Path, snapshot: ImportClosure, paths: Mapping[Path, Path],
-) -> tuple[Path, ...]:
-    staged_roots: list[Path] = []
-    for search_root in snapshot.search_roots:
-        matching: set[Path] = set()
-        for original, staged in paths.items():
-            if not original.is_relative_to(search_root):
-                continue
-            relative = original.relative_to(search_root).parts
-            if len(relative) <= len(staged.relative_to(root).parts) and (
-                staged.parts[-len(relative):] == relative
-            ):
-                staged_root = staged.parents[len(relative) - 1]
-                if staged_root != root or search_root == snapshot.common_root:
-                    matching.add(staged_root)
-        staged_roots.extend(sorted(matching))
-    return tuple(staged_roots)
-
-
-def _staged_project_roots(snapshot: ImportClosure, common: Path, root: Path) -> tuple[Path, ...]:
-    entry_roots = (snapshot.layout_root(path) for path in snapshot.roots)
-    project_roots = (path for path in snapshot.source_roots if (path / "pyproject.toml").is_file())
-    return tuple(
-        staged
-        for path in (*entry_roots, *project_roots, *snapshot.search_roots)
-        if path.is_relative_to(common)
-        and (staged := root / path.relative_to(common)).is_dir()
+        search_paths=tuple(sorted(staged_search_paths - {root})),
     )
 
 
@@ -918,6 +934,7 @@ def _overlay_search_paths(
 ) -> tuple[Path, ...]:
     covered = tuple(path.resolve() for path in overlay.source_roots)
     return (
+        overlay.root,
         *overlay.search_paths,
         *(
             search_path
@@ -1285,7 +1302,7 @@ def compile_source_ast(path: Path, config: Config, source_version: str | None) -
     """Load rewrite facts without requiring a module to be a deployable entry point."""
     if path.suffix != ".vy":
         return CompileResult("skipped")
-    with _source_compile_path(path, config, source_version) as (staged, compile_config, paths):
+    with _source_compile_path(path, config) as (staged, compile_config, paths):
         command, suppress_warnings = _prepare_command(
             config.source_vyper, source_version or infer_pragma(staged.read_text()), config.source_python
         )
@@ -1338,12 +1355,7 @@ def _source_evidence_formats(config: Config) -> tuple[str, ...]:
     selected = (call_codes & config.select) if config.select else call_codes
     if target >= Version("0.4.0") and selected - config.ignore:
         formats.append("external_calls_v1")
-    import_codes = {"VY132", "VYD015"}
-    selected_imports = import_codes & config.select if config.select else import_codes
-    wants_sibling_imports = target >= Version("0.4.1") and bool(selected_imports - config.ignore)
-    if wants_sibling_imports:
-        formats.append(LEGACY_IMPORT_FORMAT)
-    if wants_sibling_imports or _wants_interface_ast(config):
+    if _wants_interface_ast(config):
         formats.append(INTERFACE_AST_FORMAT)
     if (
         target >= Version("0.5.0b2")
@@ -1352,63 +1364,6 @@ def _source_evidence_formats(config: Config) -> tuple[str, ...]:
     ):
         formats.append("annotated_ast")
     return tuple(formats)
-
-
-def _source_import_evidence(
-    result: CompileResult,
-    snapshot: ImportClosure | None,
-    original_paths: Mapping[Path, Path],
-) -> CompileResult:
-    if snapshot is None or not result.artifacts:
-        return result
-    legacy = result.artifacts.pop(LEGACY_IMPORT_FORMAT, None)
-    annotated = result.artifacts.get("annotated_ast")
-    annotated_paths = result.artifacts.get("annotated_ast_source_paths")
-    if legacy is None and (annotated is None or annotated_paths is None):
-        return result
-    if legacy is not None:
-        paths = _unique_staged_paths(original_paths)
-    else:
-        paths = {
-            staged: Path(original)
-            for staged, original in annotated_paths.items()
-        }
-
-    def verified_path(staged: str, digest: str) -> Path | None:
-        original = paths.get(staged)
-        if original is not None and (
-            compiler_source_sha256(snapshot.contents[original].decode("utf-8")) == digest
-        ):
-            return original
-        return None
-
-    imports: tuple[LegacyBareImport, ...] = ()
-    try:
-        if legacy is not None:
-            observed = legacy["importers"]
-            imports = tuple(LegacyBareImport(**record) for record in legacy["imports"])
-        else:
-            observed = {
-                module["resolved_path"]: module["source_sha256sum"]
-                for module in (annotated["ast"], *annotated["imports"])
-                if module["source_id"] != -2
-            }
-        mapped = {path: verified_path(path, digest) for path, digest in observed.items()}
-    except (AttributeError, KeyError, TypeError):
-        return result
-
-    loaded = frozenset(path for path in mapped.values() if path is not None)
-    resolved: list[LegacyBareImport] = []
-    for evidence in imports:
-        importer = mapped.get(evidence.importer)
-        binding = verified_path(evidence.binding, evidence.binding_sha256)
-        if importer is not None and binding is not None:
-            resolved.append(replace(evidence, importer=str(importer), binding=str(binding)))
-    return replace(
-        result,
-        legacy_bare_imports=tuple(resolved),
-        loaded_sources=loaded if mapped and None not in mapped.values() else None,
-    )
 
 
 def _wants_interface_ast(config: Config) -> bool:
@@ -1420,19 +1375,17 @@ def _wants_interface_ast(config: Config) -> bool:
     return bool(selected - config.ignore) and context.crosses("0.5.0a2")
 
 
-def _unique_staged_paths(original_paths: Mapping[Path, Path]) -> dict[str, Path | None]:
-    # Two same-content sources can share a destination without attesting which one was used.
-    staged_paths: dict[str, Path | None] = {}
-    for original, staged in original_paths.items():
-        resolved = str(staged.resolve())
-        staged_paths[resolved] = None if resolved in staged_paths else original
-    return staged_paths
-
-
 def _with_interface_ast_paths(
     result: CompileResult, evidence: dict, original_paths: Mapping[Path, Path],
 ) -> CompileResult:
-    staged_paths = _unique_staged_paths(original_paths)
+    # Resolve the overlay's absolute paths while they are still available. An
+    # imported module outside this map is not part of the captured snapshot.
+    staged_paths: dict[str, str | None] = {}
+    for original, staged in original_paths.items():
+        resolved = str(staged.resolve())
+        # Two same-content sources can share one staged destination. The
+        # compiler path cannot attest which original declaration was used.
+        staged_paths[resolved] = None if resolved in staged_paths else str(original)
     imports = evidence.get("imports")
     modules = [evidence.get("ast"), *(imports if isinstance(imports, list) else [])]
     source_paths = {}
@@ -1442,7 +1395,7 @@ def _with_interface_ast_paths(
             and isinstance(resolved := module.get("resolved_path"), str)
             and (original_path := staged_paths.get(resolved)) is not None
         ):
-            source_paths[resolved] = str(original_path)
+            source_paths[resolved] = original_path
     artifacts = dict(result.artifacts or {})
     artifacts.pop(INTERFACE_AST_FORMAT, None)
     artifacts["annotated_ast"] = evidence
@@ -1989,9 +1942,7 @@ def _run_compile_with_formats(
         *command,
         "-f",
         ",".join(formats),
-        *_compiler_search_path_args(
-            command, path, config, extra_paths, project_compiler=project_compiler,
-        ),
+        *_compiler_search_path_args(command, path, config, extra_paths),
     ]
     if config.enable_decimals:
         full.append("--enable-decimals")
@@ -2175,24 +2126,24 @@ def _compiler_search_path_args(
     path: Path,
     config: Config,
     extra_paths: tuple[Path, ...],
-    *,
-    project_compiler: bool = False,
 ) -> list[str]:
     if not _supports_search_paths(command):
         return []
-    project_paths = (root,) if (root := _nearest_project_root(path.parent)) else ()
-    fallback_spec = config.source_version if project_compiler else config.target_version
-    version = parse_version(_command_vyper_version(command) or compiler_version_for_spec(fallback_spec))
-    if version is not None and version < Version("0.4.0"):
-        legacy_root = (*config.compiler_search_paths, *project_paths, *extra_paths, path.parent)[0]
-        return ["-p", str(legacy_root)]
-    # The last explicit root has precedence in modern Vyper.
-    paths = (*project_paths, *config.compiler_search_paths, *extra_paths)
-    return [
-        argument
-        for search_path in reversed(dict.fromkeys(reversed(paths)))
-        for argument in ("-p", str(search_path))
+    paths = [
+        *config.compiler_search_paths,
+        *(
+            (project_root,)
+            if (project_root := _nearest_project_root(path.parent)) is not None
+            else ()
+        ),
+        *extra_paths,
+        path.parent,
     ]
+    version = parse_version(_command_vyper_version(command))
+    if version is not None and version < Version("0.4.0"):
+        # Legacy argparse accepts one import root; repeated -p silently keeps the last.
+        paths = paths[:1]
+    return [argument for search_path in dict.fromkeys(paths) for argument in ("-p", str(search_path))]
 
 
 def _unsupported_output_format(stderr: str, formats: tuple[str, ...]) -> str | None:

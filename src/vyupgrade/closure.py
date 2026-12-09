@@ -186,6 +186,7 @@ def write_closure_archive(
             sources,
             config.target_version,
             config.compiler_search_paths,
+            include_dependencies=True,
             snapshot=snapshot,
         ) as overlay:
             assert overlay is not None
