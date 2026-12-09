@@ -482,6 +482,24 @@ def j(x: uint256) -> uint256:
         assert _call(deployment, "j(uint256)", 144) == 24
 
 
+def test_shift_rewrites_before_sqrt_adds_a_math_import(tmp_path: Path) -> None:
+    entry = _validated_migration(tmp_path, """# @version 0.3.10
+
+@external
+@pure
+def f(x: uint256, k: int256) -> uint256:
+    return shift(x, unsafe_sub(k, 195))
+
+@external
+@pure
+def g(x: decimal) -> decimal:
+    return sqrt(x)
+""")
+    assert "import math" in entry.rewrite.source
+    assert "math.sqrt(x)" in entry.rewrite.source
+    assert "shift(" not in entry.rewrite.source
+
+
 def test_shift_rewrites_a_bitwise_value_proven_by_its_operands(tmp_path: Path) -> None:
     source = """# @version 0.3.10
 @external
