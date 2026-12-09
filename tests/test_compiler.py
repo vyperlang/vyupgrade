@@ -1848,6 +1848,28 @@ def test_closure_overlay_drops_external_search_paths_from_compile_paths(
     assert search_paths[0] not in default_paths
 
 
+@pytest.mark.parametrize("configured", [("../ext",), ("lib", ".")])
+def test_target_overlay_preserves_configured_root_precedence(
+    tmp_path: Path, configured: tuple[str, ...],
+) -> None:
+    project = tmp_path / "project"
+    entry = project / "contracts" / "Lens.vy"
+    entry.parent.mkdir(parents=True)
+    (project / "pyproject.toml").write_text("[tool.vyupgrade]\n")
+    source = "#pragma version 0.4.3\nimport B\n@external\n@view\ndef value() -> uint256:\n    return B.VALUE\n"
+    entry.write_text(source)
+    search_paths = tuple((project / root).resolve() for root in configured)
+    for root in {project, *search_paths}:
+        root.mkdir(exist_ok=True)
+        name = "VALUE" if root == search_paths[-1] else "OTHER"
+        (root / "B.vy").write_text(f"{name}: constant(uint256) = 1\n")
+    config = Config(paths=(entry,), target_version="0.4.3", compiler_search_paths=search_paths)
+
+    with target_overlay({entry: source}, config.target_version, search_paths) as overlay:
+        result = compile_target_source(entry, source, config, overlay)
+    assert result.status == "passed", result.stderr
+
+
 def test_closure_overlay_does_not_invent_alias_beside_override(tmp_path) -> None:
     project = tmp_path / "project"
     contract = project / "factory.vy"

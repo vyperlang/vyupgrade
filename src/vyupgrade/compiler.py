@@ -849,13 +849,12 @@ def _flattened_search_roots(
 def _staged_project_roots(snapshot: ImportClosure, common: Path, root: Path) -> tuple[Path, ...]:
     entry_roots = (snapshot.layout_root(path) for path in snapshot.roots)
     project_roots = (path for path in snapshot.source_roots if (path / "pyproject.toml").is_file())
-    return tuple(dict.fromkeys(
+    return tuple(
         staged
-        for path in (*snapshot.search_roots, *entry_roots, *project_roots)
+        for path in (*entry_roots, *project_roots, *snapshot.search_roots)
         if path.is_relative_to(common)
-        and (staged := root / path.relative_to(common)) != root
-        and staged.is_dir()
-    ))
+        and (staged := root / path.relative_to(common)).is_dir()
+    )
 
 
 def _overlay_roots(
