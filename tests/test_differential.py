@@ -490,7 +490,7 @@ def test_shift_rewrites_before_sqrt_adds_a_math_import(tmp_path: Path) -> None:
 def f(x: uint256, k: int256) -> uint256:
     return shift(x, unsafe_sub(k, 195))
 
-@external
+@internal
 @pure
 def g(x: decimal) -> decimal:
     return sqrt(x)
