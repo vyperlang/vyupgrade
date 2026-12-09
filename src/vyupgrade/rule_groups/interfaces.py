@@ -1218,6 +1218,58 @@ def _interface_header_complete(header: str) -> bool:
     return depth == 0 and bool(re.search(r":[ \t]*(?:\w+\s*)?(?:#.*)?$", header.rstrip()))
 
 
+def _interface_body_ellipsis(
+    rule_context: RuleContext,
+) -> tuple[str, list[Fix], list[Diagnostic]]:
+    source = rule_context.source
+    if rule_context.path is None or rule_context.path.suffix != ".vyi":
+        return source, [], []
+
+    edits: list[TextEdit] = []
+    fixes: list[Fix] = []
+    offsets = rule_context.line_offsets
+    in_function = False
+    for statement in logical_statement_tokens(source):
+        first = statement[0]
+        body = statement
+        if first.start[1] == 0:
+            in_function = first.string == "def"
+            if not in_function:
+                continue
+            body_start = next(
+                (
+                    index
+                    for index in range(1, len(statement))
+                    if statement[index - 1].string == ":" and statement[index].string == "return"
+                ),
+                None,
+            )
+            if body_start is None:
+                continue
+            body = statement[body_start:]
+        elif not in_function or first.string != "return":
+            continue
+
+        value = [token.string for token in body[1:]]
+        depth = len(value) // 2
+        if value != ["("] * depth + ["..."] + [")"] * depth:
+            continue
+
+        line, column = body[0].start
+        value_line, value_column = body[1].start
+        end_line, end_column = body[-1].end
+        start = offsets[line - 1] + column
+        value_start = offsets[value_line - 1] + value_column
+        end = offsets[end_line - 1] + end_column
+        edits.append(TextEdit(start, value_start, ""))
+        fixes.append(Fix(
+            "VY128", line, "replaced legacy interface function body with ellipsis",
+            source[start:end], source[value_start:end],
+        ))
+
+    return apply_edits(source, edits), fixes, []
+
+
 RULES = (
     Rule("legacy_constants", runner=_legacy_constants, changes=(crossing("VY012", (0, 4, 0)),)),
     Rule("immutable_accessor_collisions", runner=_immutable_accessor_collisions, changes=(crossing("VY013", (0, 4, 0)),)),
@@ -1267,5 +1319,10 @@ RULES = (
         "interface_default_function",
         runner=_interface_default_function,
         changes=(crossing("VY123", (0, 4, 0)),),
+    ),
+    Rule(
+        "interface_body_ellipsis",
+        runner=_interface_body_ellipsis,
+        changes=(crossing("VY128", "0.4.1b1"),),
     ),
 )

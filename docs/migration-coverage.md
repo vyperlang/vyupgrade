@@ -115,6 +115,8 @@ modern Python interpreter.
 
 ### v0.4.1b1
 
+- `return ...` interface function bodies rejected: `VY128` rewrites them to
+  an ellipsis expression in `.vyi` files.
 - `mana` call kwarg alias added: no-op. Existing `gas=` spelling remains valid.
 - `@external` became optional in `.vyi` files: no-op. Existing explicit
   decorators remain valid.
