@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -428,6 +429,8 @@ def _external_calls_0310(compiler_data):
 
 def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
     from vyper import ast as vy_ast
+    from vyper.compiler.phases import generate_unfolded_ast
+    from vyper.exceptions import VyperException
     from vyper.semantics.types.primitives import IntegerT
 
     original = {
@@ -438,12 +441,32 @@ def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
     }
     if not original:
         return []
+
+    nodes = {
+        node.node_id: node
+        for node in compiler_data.vyper_module_folded.get_descendants()
+        if original.get(node.node_id) == node.src
+    }
+    missing = original.keys() - nodes.keys()
+    if missing:
+        # A folded parent can erase its children's spans from the typed AST.
+        with contextlib.suppress(VyperException):
+            typed = generate_unfolded_ast(
+                deepcopy(compiler_data.vyper_module), compiler_data.interface_codes
+            )
+            nodes.update(
+                (node.node_id, node)
+                for node in typed.get_descendants(vy_ast.BinOp)
+                if node.node_id in missing and original[node.node_id] == node.src
+            )
     return [
-        node.node_id
-        for node in compiler_data.vyper_module_folded.get_descendants(vy_ast.BinOp)
-        if isinstance(node.op, vy_ast.Div)
-        and original.get(node.node_id) == node.src
-        and isinstance(node._metadata.get("type"), IntegerT)
+        node_id for node_id, node in nodes.items()
+        if isinstance(node, vy_ast.Int)
+        or (
+            isinstance(node, vy_ast.BinOp)
+            and isinstance(node.op, vy_ast.Div)
+            and isinstance(node._metadata.get("type"), IntegerT)
+        )
     ]
 
 
