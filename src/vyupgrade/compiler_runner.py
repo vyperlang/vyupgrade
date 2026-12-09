@@ -27,6 +27,9 @@ _MANAGED_WORKER_ARGUMENT = "--managed-compiler-worker"
 SOURCE_VALIDATION_ARGUMENT = "--source-validation"
 INTERFACE_AST_FORMAT = "interface_ast_v1"
 SOURCE_EVIDENCE_FORMATS = {
+    "0.3.7": "external_calls_v1",
+    "0.3.8": "external_calls_v1",
+    "0.3.9": "external_calls_v1",
     "0.3.10": "external_calls_v1",
     "0.4.3": INTERFACE_AST_FORMAT,
     "0.5.0a3": "annotated_ast",
@@ -325,10 +328,13 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
 
 def _collect_source_evidence(data, evidence_format):
     if evidence_format == "external_calls_v1":
+        version = importlib.metadata.version("vyper")
+        if version != "0.3.10":
+            return _source_call_evidence(data, version)
         from vyper.evm.opcodes import anchor_evm_version
 
         with anchor_evm_version(data.settings.evm_version):
-            return _external_calls_0310(data)
+            return _source_call_evidence(data, version)
     if evidence_format in {"annotated_ast", INTERFACE_AST_FORMAT}:
         from vyper.compiler.output import build_annotated_ast_dict
         from vyper.compiler.settings import anchor_settings
@@ -347,14 +353,10 @@ def _collect_source_evidence(data, evidence_format):
     return None
 
 
-def _external_calls_0310(compiler_data):
+def _source_call_evidence(compiler_data, version: str) -> dict | None:
     from vyper import ast as vy_ast
-    from vyper.semantics.analysis.base import FunctionVisibility
-    from vyper.semantics.types.function import ContractFunctionT, MemberFunctionT
-    from vyper.semantics.types.subscriptable import DArrayT
-    from vyper.semantics.types.user import InterfaceT
 
-    # Vyper 0.3.10's compile_files reads with universal newlines and appends
+    # These compilers read with universal newlines and append
     # exactly one newline. The caller verifies the resulting hash against the
     # normalized compiler view while retaining a separate raw-file identity.
     source = compiler_data.source_code
@@ -364,10 +366,11 @@ def _external_calls_0310(compiler_data):
     # The regular semantic phase folds constants, including array bounds.
     # Only export calls whose ID, full span and callee survive that transformation.
     original_calls = compiler_data.vyper_module.get_descendants(vy_ast.Call)
-    original = {
+    external = {
         (node.node_id, node.src, node.func.attr)
         for node in original_calls
-        if isinstance(node.func, vy_ast.Attribute)
+        if version == "0.3.10"
+        and isinstance(node.func, vy_ast.Attribute)
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
     original_shifts = {
@@ -377,11 +380,30 @@ def _external_calls_0310(compiler_data):
         and node.func.id == "shift"
         and not isinstance(node.args[1], vy_ast.Int)
     }
-    if not original and not original_shifts:
+    if not external and not original_shifts:
         return None
+    typed_calls = compiler_data.vyper_module_folded.get_descendants(vy_ast.Call)
+    typing = _ShiftTyping(version) if original_shifts else None
+    evidence = dict(
+        source_sha256sum=source_sha256sum,
+        shift_amounts=_shift_amount_types(original_shifts, typed_calls, typing) if typing else {},
+    )
+    if external:
+        evidence.update(_external_calls_0310(external, typed_calls))
+    return evidence
+
+
+def _external_calls_0310(
+    original: set[tuple[int, str, str]], typed_calls: list[vy_ast.Call],
+) -> dict:
+    from vyper import ast as vy_ast
+    from vyper.semantics.analysis.base import FunctionVisibility
+    from vyper.semantics.types.function import ContractFunctionT, MemberFunctionT
+    from vyper.semantics.types.subscriptable import DArrayT
+    from vyper.semantics.types.user import InterfaceT
+
     calls = []
     member_calls = []
-    typed_calls = compiler_data.vyper_module_folded.get_descendants(vy_ast.Call)
     for node in typed_calls:
         callee = node.func
         if (
@@ -427,12 +449,7 @@ def _external_calls_0310(compiler_data):
                     else None,
                 }
             )
-    return {
-        "source_sha256sum": source_sha256sum,
-        "calls": calls,
-        "member_calls": member_calls,
-        "shift_amounts": _shift_amount_types_0310(original_shifts, typed_calls),
-    }
+    return dict(calls=calls, member_calls=member_calls)
 
 
 @dataclass(frozen=True)
@@ -441,8 +458,8 @@ class _ShiftTypes:
     value: str
 
 
-def _shift_amount_types_0310(
-    original: set[tuple[int, str]], typed_calls: list[vy_ast.Call],
+def _shift_amount_types(
+    original: set[tuple[int, str]], typed_calls: list[vy_ast.Call], typing: _ShiftTyping,
 ) -> dict[str, dict[str, str]]:
     from vyper import ast as vy_ast
 
@@ -456,40 +473,60 @@ def _shift_amount_types_0310(
             continue
         value_type = str(node.args[0]._metadata.get("type"))
         amount = node.args[1]
-        if value_type in {"int256", "uint256"} and _fixed_integer_type_0310(amount):
+        if value_type in {"int256", "uint256"} and typing.is_fixed(amount):
             types[node.src] = asdict(_ShiftTypes(str(amount._metadata["type"]), value_type))
     return types
 
 
-def _fixed_integer_type_0310(node: vy_ast.VyperNode) -> bool:
-    from vyper import ast as vy_ast
-    from vyper.builtins.functions import (
-        Abs, Convert, Len, Max, Min, UnsafeAdd, UnsafeDiv, UnsafeMul, UnsafeSub,
-    )
-    from vyper.semantics.types.primitives import IntegerT
+class _ShiftTyping:
+    def __init__(self, version: str) -> None:
+        self.legacy = version == "0.3.7"
+        self.integer_bases: tuple[type, ...]
+        if self.legacy:
+            from vyper.builtin_functions import functions
+            from vyper.semantics.types.abstract import IntegerAbstractType
+            from vyper.semantics.types.bases import ValueTypeDefinition
 
-    integer_type = node._metadata.get("type")
-    if not isinstance(integer_type, IntegerT):
-        return False
-    if isinstance(node, vy_ast.Call):
-        callee_type = node.func._metadata.get("type")
-        # These builtins select a common operand type even when all operands
-        # are ambiguous. A cached singleton on the call alone proves too little.
-        if isinstance(callee_type, (Max, Min, UnsafeAdd, UnsafeDiv, UnsafeMul, UnsafeSub)):
-            return any(_fixed_integer_type_0310(arg) for arg in node.args)
-        return isinstance(callee_type, (Abs, Convert, Len))
-    if isinstance(node, vy_ast.IfExp):
-        return _fixed_integer_type_0310(node.body) or _fixed_integer_type_0310(node.orelse)
-    if isinstance(node, vy_ast.UnaryOp):
-        return _fixed_integer_type_0310(node.operand)
-    if isinstance(node, vy_ast.BinOp):
-        return _fixed_integer_type_0310(node.left) or (
-            not isinstance(node.op, (vy_ast.LShift, vy_ast.RShift))
-            and _fixed_integer_type_0310(node.right)
+            self.integer_bases = (IntegerAbstractType, ValueTypeDefinition)
+        else:
+            from vyper.builtins import functions
+            from vyper.semantics.types.primitives import IntegerT
+
+            self.integer_bases = (IntegerT,)
+        self.fixed_calls = (functions.Abs, functions.Convert, functions.Len)
+        self.common_calls = (
+            functions.Max, functions.Min, functions.UnsafeAdd, functions.UnsafeDiv,
+            functions.UnsafeMul, functions.UnsafeSub,
         )
-    return isinstance(node, (vy_ast.Name, vy_ast.Attribute, vy_ast.Subscript)) and (
-        node._metadata.get("possible_types_from_node_False") == [integer_type]
-    )
+
+    def is_fixed(self, node: vy_ast.VyperNode) -> bool:
+        from vyper import ast as vy_ast
+
+        integer_type = node._metadata.get("type")
+        if not all(isinstance(integer_type, base) for base in self.integer_bases):
+            return False
+        if isinstance(node, vy_ast.Call):
+            callee_type = node.func._metadata.get("type")
+            # A common type chosen solely from literals can be contextual.
+            if isinstance(callee_type, self.common_calls):
+                return any(self.is_fixed(arg) for arg in node.args)
+            return isinstance(callee_type, self.fixed_calls)
+        if node.ast_type == "IfExp":
+            return self.is_fixed(node.body) or self.is_fixed(node.orelse)
+        if isinstance(node, vy_ast.UnaryOp):
+            return self.is_fixed(node.operand)
+        if isinstance(node, vy_ast.BinOp):
+            return self.is_fixed(node.left) or (
+                node.op.ast_type not in {"LShift", "RShift"} and self.is_fixed(node.right)
+            )
+        if self.legacy:
+            # 0.3.7 derives these types from bindings without caching candidates.
+            while isinstance(node, vy_ast.Subscript):
+                node = node.value
+            return isinstance(node, (vy_ast.Name, vy_ast.Attribute))
+        return isinstance(node, (vy_ast.Name, vy_ast.Attribute, vy_ast.Subscript)) and (
+            node._metadata.get("possible_types_from_node_False") == [integer_type]
+        )
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:
