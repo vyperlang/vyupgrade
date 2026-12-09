@@ -3259,6 +3259,7 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | CompileResult 
     if _project_has_vyper_requirement(pyproject):
         return None
     manifest = pyproject.resolve()
+    declaration = CompilerDeclaration("project", f"vyper {raw_spec}", str(manifest))
     try:
         match raw_spec:
             case str(spec):
@@ -3280,11 +3281,9 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | CompileResult 
             dependency_context=DependencyContext(mode="project", project_root=str(manifest.parent)),
             failure_origin="environment",
             compiler_authority="project-manifest",
-            compiler_declarations=(CompilerDeclaration("project", f"vyper {raw_spec}", str(manifest)),),
+            compiler_declarations=(declaration,),
         )
-    return _PoetryCompiler(
-        version_pin, CompilerDeclaration("project", f"vyper{specifiers}", str(manifest))
-    )
+    return _PoetryCompiler(version_pin, declaration)
 
 
 def _poetry_version(specifiers: SpecifierSet) -> Version | None:
@@ -3294,15 +3293,21 @@ def _poetry_version(specifiers: SpecifierSet) -> Version | None:
             if specifiers.contains(clause.version, prereleases=True):
                 return version
     matches = tuple(specifiers.filter(KNOWN_VERSIONS, prereleases=True))
-    if not specifiers.prereleases:
+    prerelease_requested = any(
+        clause.operator != "!="
+        and not clause.version.endswith(".*")
+        and Version(clause.version).is_prerelease
+        for clause in specifiers
+    )
+    if not prerelease_requested:
         matches = tuple(version for version in matches if not version.is_prerelease) or matches
     return max(matches, default=None)
 
 
 def _poetry_specifiers(spec: str) -> SpecifierSet:
-    clauses = tuple(part.strip() for part in spec.split(","))
-    if not any(clauses):
-        raise InvalidSpecifier("expected a version constraint")
+    clauses = tuple(part.strip() for part in spec.strip().rstrip(",").split(","))
+    if not all(clauses):
+        raise InvalidSpecifier("expected a version constraint in each clause")
     return SpecifierSet(",".join(_poetry_version_clause(clause) for clause in clauses))
 
 

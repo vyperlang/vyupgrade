@@ -2359,9 +2359,11 @@ value: public(uint256)
     ("dependency", "expected", "config_version", "args"),
     [
         ('Vyper = "0.3.10"', "0.3.10", "", ()),
-        ('vyper = {version = "^0.3.8, !=0.3.10"}', "0.3.9", "", ()),
+        ('vyper = {version = "^0.3.8, !=0.3.10,"}', "0.3.9", "", ()),
         ('vyper = "~0.3.8, !=0.3.10"', "0.3.9", "", ()),
         ('vyper = ">=0.3.8"', "0.4.3", "", ()),
+        ('vyper = "<0.5.0b2"', "0.5.0b1", "", ()),
+        ('vyper = "!=0.5.0b2"', "0.4.3", "", ()),
         ('vyper = "0.4"', "0.4.0", "", ()),
         ('vyper = "*"', "0.4.3", "", ()),
         ('vyper = ">=0.4.0, ==0.4.1b4"', "0.4.1b4", "", ()),
@@ -2370,11 +2372,12 @@ value: public(uint256)
         ('vyper = "0.3.10"', "0.3.9", "", ("--source-version", ">=0.3.9,<0.5")),
         ('vyper = "==0.3.10, !=0.3.10"', None, "", ()),
         ('vyper = "^invalid"', None, "", ()),
-        ('vyper = ","', None, "", ()),
+        ('vyper = ">=0.3.8,,<0.4"', None, "", ()),
         ('vyper = {version = 310}', None, "", ()),
     ],
     ids=[
         "mixed-case", "caret-with-exclusion", "tilde-with-exclusion", "open-range",
+        "prerelease-bound", "prerelease-exclusion",
         "short-pin", "wildcard", "exact-beta", "arbitrary-equality", "config-pin",
         "cli-range-floor", "unsatisfiable", "malformed", "empty-clauses", "numeric-version",
     ],
@@ -2422,7 +2425,7 @@ def test_real_poetry_compiler_validates_source_without_pragma(
 
 
 def test_real_poetry_compiler_for_dependency_ast(tmp_path: Path) -> None:
-    (tmp_path / "pyproject.toml").write_text('[tool.poetry.dependencies]\nvyper = "0.3.10"\n')
+    (tmp_path / "pyproject.toml").write_text('[tool.poetry.dependencies]\nvyper = "^0.3.8"\n')
     contract = tmp_path / "dependency.vy"
     contract.write_text("owner: public(address)\n")
     config = Config(paths=(contract,))
@@ -2431,6 +2434,7 @@ def test_real_poetry_compiler_for_dependency_ast(tmp_path: Path) -> None:
     assert inferred.status == "passed"
     assert inferred.resolved_compiler == "0.3.10"
     assert inferred.compiler_authority == "project-manifest"
+    assert [declaration.value for declaration in inferred.compiler_declarations] == ["vyper ^0.3.8"]
 
     explicit = compile_source_ast(contract, config, "0.3.9")
     assert explicit.status == "passed"
