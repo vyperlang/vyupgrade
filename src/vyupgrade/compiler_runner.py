@@ -36,6 +36,7 @@ SOURCE_EVIDENCE_FORMATS = {
 class _ImportBindingPayload(TypedDict):
     importer: str
     name: str
+    request: str
     target: str
     sha256: str
 
@@ -44,6 +45,7 @@ class _ImportBindingPayload(TypedDict):
 class ImportBinding:
     importer: str
     name: str
+    request: str
     target: str
     sha256: str
 
@@ -395,7 +397,11 @@ def _source_import_inventory(data) -> ImportInventory:
             for node in module.get_children(Import):
                 target = node._metadata["import_info"].compiler_input
                 imports.append(ImportBinding(
-                    str(module.resolved_path), node.name, str(target.resolved_path), target.sha256sum,
+                    importer=str(module.resolved_path),
+                    name=node.name,
+                    request=str(target.path),
+                    target=str(target.resolved_path),
+                    sha256=target.sha256sum,
                 ))
     else:
         modules = resolved.seen

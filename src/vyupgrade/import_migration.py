@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from packaging.version import Version
 
@@ -70,8 +70,9 @@ def plan_sibling_imports(
         bindings: dict[Path, set[str]] = {}
         for binding in observation.bindings:
             importer = Path(binding.importer)
+            target = Path(binding.target)
             local = possible.get(importer, {}).get(binding.name, ())
-            if Path(binding.target) in local:
+            if target in local and PurePath(binding.request) == target.relative_to(importer.parent):
                 bindings.setdefault(importer, set()).add(binding.name)
                 if importer.parent not in observation.absolute_roots:
                     candidates.setdefault(importer, set()).add(binding.name)
@@ -96,8 +97,8 @@ def _local_import_candidates(
         if path is None:
             continue
         source = snapshot.contents[path].decode("utf-8")
-        for match in plain_imports(source, code_mask(source)):
-            name = match["module"]
+        for statement in plain_imports(source, code_mask(source)):
+            name = statement.module
             stem = path.parent.joinpath(*name.split("."))
             local = {stem.with_suffix(suffix) for suffix in _SOURCE_SUFFIXES} & snapshot.contents.keys()
             if local:

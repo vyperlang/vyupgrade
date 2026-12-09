@@ -11,7 +11,8 @@ from functools import lru_cache
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LONE_CR = re.compile(r"\r(?!\n)")
 _PLAIN_IMPORT = re.compile(
-    rf"^(?P<indent>[ \t]*)import[ \t]+(?P<module>{IDENT_RE.pattern}(?:\.{IDENT_RE.pattern})*)"
+    rf"^(?P<indent>[ \t]*)import[ \t]+"
+    rf"(?P<module>{IDENT_RE.pattern}(?:[ \t]*\.[ \t]*{IDENT_RE.pattern})*)"
     rf"(?P<alias>[ \t]+as[ \t]+(?P<alias_name>{IDENT_RE.pattern}))?(?=[ \t]*(?:#|\r?$))",
     re.MULTILINE,
 )
@@ -22,6 +23,16 @@ class TextEdit:
     start: int
     end: int
     replacement: str
+
+
+@dataclass(frozen=True)
+class PlainImport:
+    start: int
+    end: int
+    module: str
+    indent: str
+    alias: str
+    alias_name: str | None
 
 
 def line_number(source: str, offset: int) -> int:
@@ -122,11 +133,18 @@ def span_is_code(mask: list[bool], start: int, end: int) -> bool:
     return start >= 0 and end <= len(mask) and all(mask[start:end])
 
 
-def plain_imports(source: str, mask: list[bool]) -> Iterator[re.Match[str]]:
+def plain_imports(source: str, mask: list[bool]) -> Iterator[PlainImport]:
     """Find standalone `import` statements with offsets in the original text."""
     for match in _PLAIN_IMPORT.finditer(lone_cr_as_lf(source)):
         if span_is_code(mask, *match.span()):
-            yield match
+            yield PlainImport(
+                start=match.start(),
+                end=match.end(),
+                module="".join(match["module"].split()),
+                indent=match["indent"],
+                alias=match["alias"] or "",
+                alias_name=match["alias_name"],
+            )
 
 
 def line_starts_in_code(source: str, mask: list[bool], offset: int) -> bool:

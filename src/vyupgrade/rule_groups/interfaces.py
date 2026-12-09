@@ -1026,16 +1026,17 @@ def _absolute_relative_imports(
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
-    for match in plain_imports(source, rule_context.code_mask):
-        module = match["module"]
+    for statement in plain_imports(source, rule_context.code_mask):
+        module = statement.module
         package, _, name = module.rpartition(".")
-        line = line_number(source, match.start())
+        line = line_number(source, statement.start)
         if rule_context.is_enabled("VY132") and module in sibling_imports.confirmed:
-            alias = match["alias"] if match["alias_name"] not in {None, name} else ""
-            after = f"{match['indent']}from .{package} import {name}{alias}"
-            edits.append(TextEdit(match.start(), match.end(), after))
+            alias = statement.alias if statement.alias_name != name else ""
+            after = f"{statement.indent}from .{package} import {name}{alias}"
+            edits.append(TextEdit(statement.start, statement.end, after))
             fixes.append(Fix(
-                "VY132", line, "made a compiler-resolved local import relative", match.group(), after,
+                "VY132", line, "made a compiler-resolved local import relative",
+                source[statement.start:statement.end], after,
             ))
         elif module in observed or (nested and not package and module != "math"):
             diagnostics.append(Diagnostic(

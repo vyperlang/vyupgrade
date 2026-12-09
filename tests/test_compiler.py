@@ -5,6 +5,7 @@ from hashlib import sha256
 import subprocess
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -33,6 +34,7 @@ from vyupgrade.compiler import (
     compile_target_source,
     compile_target_archive,
     materialize_target_overlay,
+    observe_source_imports,
     resolve_import_closure,
     target_overlay,
     unavailable_validation_artifacts,
@@ -80,6 +82,24 @@ def clear_uv_bin_cache():
     _uv_bin.cache_clear()
     yield
     _uv_bin.cache_clear()
+
+
+def test_source_import_probes_receive_captured_pragma_and_live_path(tmp_path: Path) -> None:
+    entry = tmp_path / "Root.vy"
+    source = "# pragma version ~=0.4.0\n"
+    entry.write_text(source)
+    snapshot = resolve_import_closure({entry: source})
+    entry.write_bytes(b"\xff")
+    missing_module = _compiler_process([], returncode=1, error_type="ModuleNotFound")
+
+    with patch("vyupgrade.compiler._run_compiler_process", return_value=missing_module) as run:
+        assert observe_source_imports(
+            entry, Config(paths=(entry,)), snapshot, "0.4.3", legacy_fallback=True,
+        ) is None
+
+    assert [call.args[1] for call in run.call_args_list] == [entry, entry]
+    assert [call.args[0][-1] for call in run.call_args_list] == [str(entry), str(entry)]
+    assert [call.kwargs["source_text"] for call in run.call_args_list] == [source, source]
 
 
 def test_compiler_command_uses_packaged_uv_bin(monkeypatch) -> None:

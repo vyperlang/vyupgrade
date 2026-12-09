@@ -105,8 +105,10 @@ for evidence. The reported validation compiler and results come from the
 ordinary validation compile.
 
 The rule makes a local import explicit when Vyper 0.4.0 establishes its
-binding and the observed consumers agree. For a consumer with incomplete
-evidence, the staged file set determines which imports may be affected.
+binding and the observed consumers agree. The compiler's requested path must
+match the captured local file's relative path and suffix, and the resolved
+destination must match its canonical path and digest. For a consumer with
+incomplete evidence, the staged file set determines which imports may be affected.
 `VYD015` asks for review when an import may need the rewrite and its binding
 remains unconfirmed.
 

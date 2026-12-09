@@ -693,6 +693,43 @@ def test_migrated_nested_interface_compiles_from_project_root(
         assert "ModuleNotFound: IB" in direct.stderr
 
 
+@pytest.mark.parametrize("layout", ["local-interface", "local-module", "module-link", "modern"])
+def test_import_rewrite_preserves_the_compilers_requested_file_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    interfaces = Path("interfaces")
+    vendor = Path("vendor")
+    interfaces.mkdir()
+    vendor.mkdir()
+    interface = interfaces / "IA.vyi"
+    interface.write_text("import IB\n@view\n@external\ndef rate() -> IB.Rate:\n    ...\n")
+    sibling = interfaces / "IB.vyi"
+    sibling.write_text("struct Rate:\n    value: uint256\n")
+    if layout == "local-module":
+        shutil.copyfile(sibling, sibling.with_suffix(".vy"))
+        sibling.write_text("struct Other:\n    value: uint256\n")
+    if layout in {"module-link", "modern"}:
+        link = vendor / ("IB.vy" if layout == "module-link" else "IB.vyi")
+        link.symlink_to(sibling.resolve())
+    pragma = "~=0.4.0" if layout == "modern" else "0.4.0"
+    entry = Path("Lens.vy")
+    entry.write_text(
+        f"# pragma version {pragma}\nfrom interfaces import IA\n"
+        "@view\n@external\ndef rate(a: IA) -> uint256:\n"
+        "    return (staticcall a.rate()).value\n"
+    )
+
+    assert main([
+        str(entry), str(interfaces), "--compiler-search-paths", str(vendor),
+        "--write", "--format", "none", "--target-version", "0.5.0b1",
+    ]) == 0
+    expected = "from . import IB" if layout in {"local-interface", "local-module"} else "import IB"
+    assert expected in interface.read_text().splitlines()
+    direct = _compile_vyper_050b1(entry, vendor)
+    assert direct.returncode == 0, direct.stderr
+
+
 @pytest.mark.parametrize("case", ["shadowed", "mixed", "lone_cr"])
 def test_nested_interface_import_rewrite_uses_original_compiler_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling_interfaces: Path, case: str
@@ -738,7 +775,8 @@ def test_locked_source_rewrites_dotted_import_in_migrated_dependency(
     interfaces.mkdir(parents=True)
     (interfaces / "IRole.vyi").write_text("@view\n@external\ndef role() -> bool:\n    ...\n")
     importer = nested / "Access.vy"
-    import_line = f"import interfaces.IRole as {alias}  # role interface"
+    module = "interfaces . IRole" if alias == "Role" else "interfaces.IRole"
+    import_line = f"import {module} as {alias}  # role interface"
     importer.write_text(
         f"{import_line}\n\n@view\n@external\ndef has_role(a: {alias}) -> bool:\n"
         "    return staticcall a.role()\n"
