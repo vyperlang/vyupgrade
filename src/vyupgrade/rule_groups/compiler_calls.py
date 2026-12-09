@@ -78,11 +78,14 @@ def _align(
             return None
         if any(token.type == NAME and token.string in changed_bindings for token in left):
             return None
+        division_replacements = {
+            token.start: "//"
+            for token in left
+            if token.string == "/" and original.offset(token.start) in divisions
+        }
         if len(left) == len(right) and all(
             a.string == b.string
-            or (
-                a.string == "/" and b.string == "//" and original.offset(a.start) in divisions
-            )
+            or division_replacements.get(a.start) == b.string
             or (
                 a.type == b.type == NAME
                 and original.offset(a.start) in original_names
@@ -98,11 +101,11 @@ def _align(
         # provenance; later sites in the same function can still use their spans.
         start = original.offset(left[0].start)
         end = original.offset(left[-1].end)
-        before = apply_edits(original.source[start:end], [
-            TextEdit(offset - start, offset - start + 1, "//")
-            for token in left
-            if token.string == "/" and (offset := original.offset(token.start)) in divisions
-        ])
+        division_edits: list[TextEdit] = []
+        for position, replacement in division_replacements.items():
+            offset = original.offset(position) - start
+            division_edits.append(TextEdit(offset, offset + 1, replacement))
+        before = apply_edits(original.source[start:end], division_edits)
         after = current.source[current.offset(right[0].start) : current.offset(right[-1].end)]
         if (before, after) not in statements:
             return None

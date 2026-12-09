@@ -35,17 +35,21 @@ from .numeric_types import (
 )
 
 
+def _record_integer_division(plan: RuleEdits, source: str, offset: int) -> None:
+    plan.edits.append(TextEdit(offset, offset + 1, "//"))
+    plan.fixes.append(
+        Fix("VY050", line_number(source, offset), "changed integer division to //", "/", "//")
+    )
+
+
 def plan_integer_call_divisions(context: RuleContext) -> RuleEdits:
     source = context.source
     if not context.is_enabled("VY050") or source != context.original_source:
         return RuleEdits()
-    offsets = sorted(integer_call_division_offsets(context))
-    edits = [TextEdit(offset, offset + 1, "//") for offset in offsets]
-    fixes = [
-        Fix("VY050", line_number(source, offset), "changed integer division to //", "/", "//")
-        for offset in offsets
-    ]
-    return RuleEdits(edits, fixes)
+    plan = RuleEdits()
+    for offset in sorted(integer_call_division_offsets(context)):
+        _record_integer_division(plan, source, offset)
+    return plan
 
 
 def _integer_division(
@@ -53,9 +57,7 @@ def _integer_division(
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
     facts = rule_context.facts
-    fixes: list[Fix] = []
-    diagnostics: list[Diagnostic] = []
-    edits: list[TextEdit] = []
+    plan = RuleEdits()
     mask = rule_context.code_mask
     for match in re.finditer(r"(?<!/)/(?!/)", source):
         if not span_is_code(mask, match.start(), match.end()):
@@ -98,26 +100,17 @@ def _integer_division(
         ):
             if not rule_context.is_enabled("VY050"):
                 continue
-            edits.append(TextEdit(match.start(), match.end(), "//"))
-            fixes.append(
-                Fix(
-                    "VY050",
-                    line_number(source, match.start()),
-                    "changed integer division to //",
-                    "/",
-                    "//",
-                )
-            )
+            _record_integer_division(plan, source, match.start())
         else:
             if rule_context.is_enabled("VYD004"):
-                diagnostics.append(
+                plan.diagnostics.append(
                     Diagnostic(
                         "VYD004",
                         line_number(source, match.start()),
                         "cannot prove / operands are integer typed",
                     )
                 )
-    return apply_edits(source, edits), fixes, diagnostics
+    return apply_edits(source, plan.edits), plan.fixes, plan.diagnostics
 
 
 def _sqrt(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
