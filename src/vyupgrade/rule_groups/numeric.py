@@ -28,7 +28,12 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .numeric_shift import constant_shift_replacement, runtime_shift_replacement
+from .numeric_shift import (
+    ShiftAmountTypes,
+    compiler_shift_amount_types,
+    constant_shift_replacement,
+    runtime_shift_replacement,
+)
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
 )
@@ -188,6 +193,10 @@ def _bitwise(
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
     current = source
+    rewrite_shifts = rule_context.any_enabled({"VY111", "VYD012"})
+    compiler_types = (
+        compiler_shift_amount_types(rule_context) if rewrite_shifts else ShiftAmountTypes({})
+    )
     if rule_context.is_enabled("VY110"):
         for name, operator, unary in [
             ("bitwise_and", "&", False),
@@ -196,13 +205,15 @@ def _bitwise(
             ("bitwise_not", "~", True),
         ]:
             while True:
-                current, new_fixes = _replace_builtin_call(current, name, operator, unary, "VY110")
-                if not new_fixes:
+                edits, new_fixes = _replace_builtin_call(current, name, operator, unary, "VY110")
+                if not edits:
                     break
+                current = apply_edits(current, edits)
+                compiler_types.apply_edits(edits)
                 fixes.extend(new_fixes)
-    if rule_context.any_enabled({"VY111", "VYD012"}):
+    if rewrite_shifts:
         current_context = rule_context.with_source(current)
-        current, new_fixes, new_diagnostics = _replace_shift_builtin(current_context)
+        current, new_fixes, new_diagnostics = _replace_shift_builtin(current_context, compiler_types)
         fixes.extend(new_fixes)
         diagnostics.extend(new_diagnostics)
     return current, fixes, diagnostics
@@ -406,7 +417,7 @@ def _multiline_integer_division_assignment_context(
 
 def _replace_builtin_call(
     source: str, name: str, operator: str, unary: bool, rule: str
-) -> tuple[str, list[Fix]]:
+) -> tuple[list[TextEdit], list[Fix]]:
     mask = code_mask(source)
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
@@ -435,12 +446,11 @@ def _replace_builtin_call(
                 replacement,
             )
         )
-    selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
-    return apply_edits(source, selected_edits), selected_fixes
+    return _innermost_non_overlapping(edits, fixes)
 
 
 def _replace_shift_builtin(
-    rule_context: RuleContext,
+    rule_context: RuleContext, compiler_types: ShiftAmountTypes,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     current = rule_context.source
     if "shift" not in current:
@@ -456,6 +466,21 @@ def _replace_shift_builtin(
         edits: list[TextEdit] = []
         for match in re.finditer(r"\bshift\s*\(", current):
             if not span_is_code(mask, match.start(), match.end()):
+                continue
+            before = match.start() - 1
+            while before >= 0 and (
+                current[before].isspace()
+                or not mask[before]
+                or (current[before] == "\\" and current[before + 1 : before + 2] in ("\r", "\n"))
+            ):
+                before -= 1
+            if before >= 0 and (
+                current[before] == "."
+                or (
+                    current[before - 2 : before + 1] == "def"
+                    and (before == 2 or current[before - 3].isspace())
+                )
+            ):
                 continue
             close = find_matching(current, current.find("(", match.start()))
             if close is None:
@@ -481,8 +506,9 @@ def _replace_shift_builtin(
             replacement = (
                 constant_shift_replacement(value, amount)
                 if amount is not None else runtime_shift_replacement(
-                    value, shift_by, facts.vars_at_line(line_number(current, match.start())), facts,
-                    constant_values,
+                    value, shift_by,
+                    facts.vars_at_line(line_number(current, match.start()), include_globals=False),
+                    facts, constant_values, compiler_types=compiler_types.at(match.start()),
                 )
             )
             if replacement is None:
@@ -491,7 +517,7 @@ def _replace_shift_builtin(
                         Diagnostic(
                             "VYD012",
                             line_number(current, match.start()),
-                            "shift() with side-effecting operands or an untyped amount needs"
+                            "shift() with side-effecting or untyped operands needs"
                             " manual << or >> review",
                         )
                     )
@@ -514,6 +540,7 @@ def _replace_shift_builtin(
         selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
         all_fixes.extend(selected_fixes)
         current = apply_edits(current, selected_edits)
+        compiler_types.apply_edits(selected_edits)
 
 
 def _name_is_user_defined(facts: SourceFacts, name: str) -> bool:
