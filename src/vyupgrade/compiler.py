@@ -3232,7 +3232,7 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | None:
     if pyproject is None:
         return None
     match _project_data(pyproject):
-        case {"tool": {"poetry": {"dependencies": {**dependencies}}}}:
+        case {"tool": {"poetry": {"dependencies": {} as dependencies}}}:
             dependency = next(
                 (
                     value
