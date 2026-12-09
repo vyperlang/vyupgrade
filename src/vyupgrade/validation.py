@@ -147,7 +147,6 @@ def decide_file_validation(report: FileReport, config: Config) -> ValidationDeci
     elif report.source_unavailable_artifacts:
         layout_only = (
             report.source_unavailable_artifacts == ["layout"]
-            and "layout" in report.source_unavailable_formats
             and report.abi_equal is not None
             and report.method_ids_equal is not None
         )
@@ -156,7 +155,7 @@ def decide_file_validation(report: FileReport, config: Config) -> ValidationDeci
         )
         require(
             "source_artifacts_unavailable",
-            "source compiler did not produce required artifacts: "
+            "required source artifacts unavailable for validation: "
             + ", ".join(report.source_unavailable_artifacts),
             allowed=config.allow_unvalidated_source or use_layout_waiver,
             waiver="--allow-storage-layout-change" if use_layout_waiver else "--allow-unvalidated-source",

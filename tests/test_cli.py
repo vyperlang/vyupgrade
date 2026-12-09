@@ -989,20 +989,15 @@ def test_missing_source_artifact_blocks_without_source_waiver(
 
 
 @pytest.mark.parametrize(
-    ("formats", "missing", "abi_equal", "method_ids_equal", "expected_blockers"),
+    ("missing", "abi_equal", "method_ids_equal", "expected_blockers"),
     [
-        ([], ["layout"], True, True, ["source_artifacts_unavailable"]),
-        (
-            ["layout"], ["layout", "method_identifiers"], True, None,
-            ["source_artifacts_unavailable"],
-        ),
-        (["layout"], ["layout"], None, True, ["source_artifacts_unavailable"]),
-        (["layout"], ["layout"], False, False, ["abi_changed", "method_identifiers_changed"]),
+        (["layout", "method_identifiers"], True, None, ["source_artifacts_unavailable"]),
+        (["layout"], None, True, ["source_artifacts_unavailable"]),
+        (["layout"], False, False, ["abi_changed", "method_identifiers_changed"]),
     ],
 )
-def test_layout_waiver_requires_layout_omission_and_preserves_other_comparisons(
+def test_layout_waiver_preserves_other_comparisons(
     tmp_path: Path,
-    formats: list[str],
     missing: list[str],
     abi_equal: bool | None,
     method_ids_equal: bool | None,
@@ -1011,12 +1006,11 @@ def test_layout_waiver_requires_layout_omission_and_preserves_other_comparisons(
     path = tmp_path / "contract.vy"
     report = FileReport(
         path=path,
-        source_compile="degraded",
+        source_compile="passed",
         target_compile="passed",
         abi_equal=abi_equal,
         method_ids_equal=method_ids_equal,
         source_unavailable_artifacts=missing,
-        source_unavailable_formats=formats,
     )
     decision = decide_file_validation(report, Config(paths=(path,), allow_storage_layout_change=True))
 

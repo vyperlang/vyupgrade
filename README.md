@@ -88,8 +88,9 @@ that still provides the `pkg_resources` module those compilers import. For
 `typed-ast` compatibility wrapper so the legacy compiler sees pre-Python-3.8
 AST node classes without requiring a local Python 3.6 or 3.7 interpreter.
 For source compilers before 0.2.16, `vyupgrade` omits the unsupported layout
-request. When ABI and method identifiers were compared,
-`--allow-storage-layout-change` accepts the unchecked source layout.
+request. If the source layout is absent or cannot be parsed,
+`--allow-storage-layout-change` accepts the unchecked layout when ABI and
+method identifiers were compared.
 Some early beta compilers also lack AST or method identifier output, or use
 older output conventions. Other source validation gaps require
 `--allow-unvalidated-source`.
@@ -153,7 +154,7 @@ stderr; environment-manager or adapter diagnostics remain separate.
 - `--allow-unvalidated-source` — write despite a failed source compile or unavailable source artifacts.
 - `--allow-abi-change` — write despite an ABI comparison mismatch.
 - `--allow-method-id-change` — write despite a method-identifier comparison mismatch.
-- `--allow-storage-layout-change` — accept a storage-layout comparison mismatch, or an unavailable source layout on Vyper before 0.2.16 when ABI and method identifiers were compared.
+- `--allow-storage-layout-change` — accept a storage-layout comparison mismatch, or an absent or unparseable source layout when ABI and method identifiers were compared.
 - `--config PATH` — read configuration from a specific `pyproject.toml`.
 
 JSON reports include a top-level `schema_version`. Version `7` states each
