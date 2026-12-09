@@ -2354,6 +2354,34 @@ value: public(uint256)
     assert attestation["failure_origin"] is None
 
 
+@pytest.mark.parametrize("requirement", ['"0.3.10"', '{version = "^0.3.8"}'])
+def test_real_poetry_compiler_validates_source_without_pragma(
+    tmp_path: Path, requirement: str
+) -> None:
+    manifest = tmp_path / "pyproject.toml"
+    manifest.write_text(
+        f"[tool.poetry.dependencies]\nvyper = {requirement}\n\n[tool.vyupgrade]\n"
+    )
+    contract = tmp_path / "contract.vy"
+    contract.write_text("@external\ndef __init__(owner: address):\n    pass\n")
+    report = tmp_path / "report.json"
+
+    assert main(
+        [
+            str(contract), "--diff", "--format", "none", "--target-version", "0.4.3",
+            "--report-json", str(report),
+        ]
+    ) == 0
+
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    source = validation["source_attestation"]
+    assert validation["source_compiler"] == "0.3.10"
+    assert source["authority_rule"] == "project-manifest"
+    assert [entry["path"] for entry in source["declared_spec"]["compiler_declarations"]] == [
+        str(manifest)
+    ]
+
+
 def test_real_conflicting_project_and_source_declarations_are_environment_origin(
     tmp_path: Path,
 ) -> None:
