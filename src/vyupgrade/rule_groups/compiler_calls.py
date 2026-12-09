@@ -96,7 +96,13 @@ def _align(
             continue
         # This exact statement was replaced earlier. Its interior has no
         # provenance; later sites in the same function can still use their spans.
-        before = original.source[original.offset(left[0].start) : original.offset(left[-1].end)]
+        start = original.offset(left[0].start)
+        end = original.offset(left[-1].end)
+        before = apply_edits(original.source[start:end], [
+            TextEdit(offset - start, offset - start + 1, "//")
+            for token in left
+            if token.string == "/" and (offset := original.offset(token.start)) in divisions
+        ])
         after = current.source[current.offset(right[0].start) : current.offset(right[-1].end)]
         if (before, after) not in statements:
             return None
@@ -230,7 +236,11 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
     if not _same_import_bindings(original, current, context.prior_fixes):
         return None
     before = parse_source_facts(context.original_source)
-    divisions = integer_call_division_offsets(context)
+    divisions = (
+        integer_call_division_offsets(context)
+        if any(fix.rule == "VY050" for fix in context.prior_fixes)
+        else frozenset()
+    )
     module_body = module["body"]
     renames = _identifier_renames(context, module_body, before)
     aliases = dict(renames)

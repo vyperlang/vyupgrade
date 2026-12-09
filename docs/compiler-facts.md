@@ -91,8 +91,8 @@ shift, and numeric conversion rules use the same lookup. A rule can consult
 | Vyper 0.5.0a3 and 0.5.0b1 | Public annotated syntax tree, including imported Vyper declarations | Ordered field names for a positional custom error when targeting 0.5.0b2 or later |
 | Other source versions, explicit 0.3.10 executables, or missing optional evidence | Current-source bindings and existing migration rules | Local rewrites and diagnostics for unresolved cases |
 
-For integer division with call operands, VY050 also uses the compiler's
-unfolded type analysis when a folded parent has erased the division node.
+When folding erases an integer division inside a larger expression, VY050
+replays the compiler's folding on a copy to observe the intermediate integer.
 
 The managed worker obtains optional metadata from the same compiler object
 used for the required source compile. It records the required result first.

@@ -39,6 +39,7 @@ def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> 
     path = tmp_path / "entry.vy"
     path.write_text(
         "# @version ^0.3.7\n"
+        "N: constant(uint256) = 2\nvalues: uint256[N]\n"
         "@external\n@pure\ndef quotient(a: int256, b: int256) -> int256:\n"
         "    if b == 0:\n"
         "        return abs(-3) / abs(2)\n"
@@ -68,17 +69,20 @@ def test_real_integer_division_preserves_other_compiler_rewrites(tmp_path: Path)
     path = tmp_path / "entry.vy"
     path.write_text(
         "# @version ^0.3.7\nimport reader as Reader\n"
-        "@external\n@view\ndef quotient(a: int256, b: int256, oracle: address) -> int256:\n"
+        "event Quotient:\n    value: int256\n"
+        "@external\ndef quotient(a: int256, b: int256, oracle: address) -> int256:\n"
+        "    log Quotient(abs(a) / abs(b))\n"
         "    return abs(a) / abs(b) + Reader(oracle).read()\n"
         '@external\n@pure\ndef fail():\n    raise "é\\xff"\n',
         encoding="utf-8",
     )
     assert main(
         [str(path), "--write", "--format", "none", "--target-version", "0.4.3",
-         "--select", "VY001,VY041,VY050,VY224,VYD024"]
+         "--select", "VY001,VY041,VY050,VY112,VY224,VYD024"]
     ) == 0
     result = path.read_text(encoding="utf-8")
     assert "abs(a) // abs(b) + staticcall Reader(oracle).read()" in result
+    assert "log Quotient(value=abs(a) // abs(b))" in result
     assert "raise convert(b'\\xe9\\xff', String[2])" in result
 
 

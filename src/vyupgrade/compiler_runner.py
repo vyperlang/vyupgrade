@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from vyper import ast as vy_ast
     from vyper.compiler.phases import CompilerData
 
 
@@ -427,10 +428,29 @@ def _external_calls_0310(compiler_data):
     }
 
 
+class _DivisionFold:
+    def __init__(self, module: vy_ast.Module, candidates: dict[int, str]) -> None:
+        self.module = module
+        self.candidates = candidates
+        self.integers: set[int] = set()
+        self.get_children = module.get_children
+        self.get_descendants = module.get_descendants
+
+    def replace_in_tree(self, old: vy_ast.VyperNode, new: vy_ast.VyperNode) -> None:
+        from vyper import ast as vy_ast
+
+        self.module.replace_in_tree(old, new)
+        if (
+            self.candidates.get(old.node_id) == old.src
+            and isinstance(old, vy_ast.BinOp)
+            and isinstance(old.op, vy_ast.Div)
+            and isinstance(new, vy_ast.Int)
+        ):
+            self.integers.add(old.node_id)
+
+
 def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
     from vyper import ast as vy_ast
-    from vyper.compiler.phases import generate_unfolded_ast
-    from vyper.exceptions import VyperException
     from vyper.semantics.types.primitives import IntegerT
 
     original = {
@@ -448,18 +468,7 @@ def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
         if original.get(node.node_id) == node.src
     }
     missing = original.keys() - nodes.keys()
-    if missing:
-        # A folded parent can erase its children's spans from the typed AST.
-        with contextlib.suppress(VyperException):
-            typed = generate_unfolded_ast(
-                deepcopy(compiler_data.vyper_module), compiler_data.interface_codes
-            )
-            nodes.update(
-                (node.node_id, node)
-                for node in typed.get_descendants(vy_ast.BinOp)
-                if node.node_id in missing and original[node.node_id] == node.src
-            )
-    return [
+    proven = {
         node_id for node_id, node in nodes.items()
         if isinstance(node, vy_ast.Int)
         or (
@@ -467,7 +476,15 @@ def _integer_call_divisions(compiler_data: CompilerData) -> list[int]:
             and isinstance(node.op, vy_ast.Div)
             and isinstance(node._metadata.get("type"), IntegerT)
         )
-    ]
+    }
+    if missing:
+        # Replay folding to observe quotients that a later fold erases.
+        fold = _DivisionFold(
+            deepcopy(compiler_data.vyper_module), {node_id: original[node_id] for node_id in missing}
+        )
+        vy_ast.folding.fold(fold)
+        proven.update(fold.integers)
+    return sorted(proven)
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

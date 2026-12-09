@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Rewrite integer division with call operands such as `abs(a) / abs(b)`
+  using Vyper 0.3.10 compiler evidence (`VY050`).
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
