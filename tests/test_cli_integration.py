@@ -2354,32 +2354,53 @@ value: public(uint256)
     assert attestation["failure_origin"] is None
 
 
-@pytest.mark.parametrize("requirement", ['"0.3.10"', '{version = "^0.3.8"}'])
+@pytest.mark.parametrize(
+    ("dependency", "expected", "config_version", "args"),
+    [
+        ('Vyper = "0.3.10"', "0.3.10", "", ()),
+        ('vyper = {version = "^0.3.8"}', "0.3.10", "", ()),
+        ('vyper = ">=0.3.8"', "0.4.3", "", ()),
+        ('vyper = "0.4.1b4"', "0.4.1b4", "", ()),
+        ('vyper = "0.3.10"', "0.3.9", 'source-version = "0.3.9"\n', ()),
+        ('vyper = "0.3.10"', "0.3.9", "", ("--source-version", ">=0.3.9,<0.5")),
+    ],
+    ids=["mixed-case", "caret", "open-range", "exact-beta", "config-pin", "cli-range-floor"],
+)
 def test_real_poetry_compiler_validates_source_without_pragma(
-    tmp_path: Path, requirement: str
+    tmp_path: Path,
+    dependency: str,
+    expected: str,
+    config_version: str,
+    args: tuple[str, ...],
 ) -> None:
     manifest = tmp_path / "pyproject.toml"
     manifest.write_text(
-        f"[tool.poetry.dependencies]\nvyper = {requirement}\n\n[tool.vyupgrade]\n"
+        f"[tool.poetry.dependencies]\n{dependency}\n\n[tool.vyupgrade]\n{config_version}"
     )
     contract = tmp_path / "contract.vy"
-    contract.write_text("@external\ndef __init__(owner: address):\n    pass\n")
+    contract.write_text(
+        "@external\ndef __init__(owner: address):\n    pass\n"
+        if expected.startswith("0.3.")
+        else "owner: public(address)\n"
+    )
     report = tmp_path / "report.json"
 
     assert main(
         [
             str(contract), "--diff", "--format", "none", "--target-version", "0.4.3",
-            "--report-json", str(report),
+            "--report-json", str(report), "--config", str(manifest), *args,
         ]
     ) == 0
 
     validation = json.loads(report.read_text())["files"][0]["validation"]
     source = validation["source_attestation"]
-    assert validation["source_compiler"] == "0.3.10"
-    assert source["authority_rule"] == "project-manifest"
-    assert [entry["path"] for entry in source["declared_spec"]["compiler_declarations"]] == [
-        str(manifest)
+    assert validation["source_compiler"] == expected
+    from_poetry = not (config_version or args)
+    assert source["authority_rule"] == ("project-manifest" if from_poetry else "default")
+    declared_paths = [
+        entry["path"] for entry in source["declared_spec"]["compiler_declarations"]
     ]
+    assert declared_paths == ([str(manifest)] if from_poetry else [])
 
 
 def test_real_conflicting_project_and_source_declarations_are_environment_origin(

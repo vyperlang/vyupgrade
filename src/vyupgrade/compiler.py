@@ -160,6 +160,13 @@ class _PoetryCompiler:
 
 
 @dataclass(frozen=True)
+class _SourceCompilerCommand:
+    arguments: list[str]
+    suppress_warnings: bool
+    poetry_declaration: CompilerDeclaration | None = None
+
+
+@dataclass(frozen=True)
 class _CompilerProcess:
     command: list[str]
     context: DependencyContext
@@ -427,14 +434,16 @@ def compile_source_file(path: Path, config: Config, source_version: str | None) 
     if path.suffix != ".vy":
         return CompileResult("skipped")
     with _source_compile_path(path, config) as (staged, compile_config, paths):
-        command, suppress_warnings = _prepare_source_command(path, staged, config, source_version)
+        prepared = _prepare_source_command(path, staged, config, source_version)
         result = _run_compile_with_formats(
-            command, staged, compile_config, SOURCE_FORMATS, (), suppress_warnings,
+            prepared.arguments, staged, compile_config, SOURCE_FORMATS, (),
+            prepared.suppress_warnings,
             project_compiler=True, allow_format_retries=False, environment_path=path,
+            poetry_declaration=prepared.poetry_declaration,
         )
         if config.source_vyper and _needs_public_error_evidence(result, config):
             result = _add_explicit_error_evidence(
-                result, command, staged, path, compile_config, suppress_warnings
+                result, prepared.arguments, staged, path, compile_config, prepared.suppress_warnings
             )
         evidence = (result.artifacts or {}).get(INTERFACE_AST_FORMAT)
         if isinstance(evidence, dict):
@@ -1234,24 +1243,25 @@ def compile_source_ast(path: Path, config: Config, source_version: str | None) -
     if path.suffix != ".vy":
         return CompileResult("skipped")
     with _source_compile_path(path, config) as (staged, compile_config, paths):
-        command, suppress_warnings = _prepare_source_command(path, staged, config, source_version)
+        prepared = _prepare_source_command(path, staged, config, source_version)
         result: CompileResult | None = None
         formats = ("annotated_ast", "ast")
-        if _command_vyper_version(command) == "0.3.10" and not _project_declares_vyper(
+        if _command_vyper_version(prepared.arguments) == "0.3.10" and not _project_declares_vyper(
             _nearest_pyproject(path.parent)
         ):
             formats = ("ast",)  # This exact managed compiler only exposes a raw AST.
         for output_format in formats:
             result = _run_compile_with_formats(
-                command,
+                prepared.arguments,
                 staged,
                 compile_config,
                 (output_format,),
                 (),
-                suppress_warnings,
+                prepared.suppress_warnings,
                 allow_unsupported_formats=True,
                 project_compiler=True,
                 environment_path=path,
+                poetry_declaration=prepared.poetry_declaration,
             )
             artifact = (result.artifacts or {}).get(output_format)
             if result.status == "passed" and isinstance(artifact, dict):
@@ -1745,13 +1755,22 @@ def _abi_input_types(entry: dict[str, object]) -> str:
 
 def _prepare_source_command(
     path: Path, staged: Path, config: Config, source_version: str | None
-) -> tuple[list[str], bool]:
-    pragma = infer_pragma(staged.read_text())
-    if not config.source_vyper and pragma is None:
+) -> _SourceCompilerCommand:
+    source_spec = source_version or config.source_version or infer_pragma(
+        staged.read_text(encoding="utf-8")
+    )
+    if not config.source_vyper and source_spec is None:
         poetry = _poetry_compiler(_nearest_pyproject(path.parent))
         if poetry is not None:
-            source_version = poetry.version
-    return _prepare_command(config.source_vyper, source_version or pragma, config.source_python)
+            return _SourceCompilerCommand(
+                _compiler_command(None, poetry.version, config.source_python),
+                _supports_warning_policy(poetry.version),
+                poetry.declaration,
+            )
+    command, suppress_warnings = _prepare_command(
+        config.source_vyper, source_spec, config.source_python
+    )
+    return _SourceCompilerCommand(command, suppress_warnings)
 
 
 def _prepare_command(
@@ -1764,7 +1783,7 @@ def _prepare_command(
 def _compiler_command(explicit: str | None, version: str | None, python: str | None) -> list[str]:
     if explicit:
         return [explicit]
-    normalized = _normalize_version(version) or "0.4.3"
+    normalized = version or "0.4.3"
     python = python or _default_python(normalized)
     command = [
         _uv_bin(),
@@ -1876,6 +1895,7 @@ def _run_compile_with_formats(
     optional_formats: frozenset[str] = frozenset(),
     project_compiler: bool = False,
     environment_path: Path | None = None,
+    poetry_declaration: CompilerDeclaration | None = None,
 ) -> CompileResult:
     environment_path = environment_path or path
     full = [
@@ -1907,6 +1927,12 @@ def _run_compile_with_formats(
         source_text=source_text,
         requested_evidence=requested_evidence,
     )
+    if poetry_declaration is not None:
+        process = replace(
+            process,
+            compiler_authority="project-manifest",
+            compiler_declarations=(*process.compiler_declarations, poetry_declaration),
+        )
     if project_compiler and process.compiler_started and "layout" in formats:
         # Mirror the adapter's effective source command using the resolved identity.
         effective_command = source_validation_command(process.command, process.resolved_compiler)
@@ -1962,6 +1988,7 @@ def _run_compile_with_formats(
                 optional_formats=optional_formats,
                 project_compiler=project_compiler,
                 environment_path=environment_path,
+                poetry_declaration=poetry_declaration,
             )
         span_error_format = _legacy_span_error_format(stderr, formats)
         if (
@@ -1992,6 +2019,7 @@ def _run_compile_with_formats(
                 optional_formats=optional_formats,
                 project_compiler=project_compiler,
                 environment_path=environment_path,
+                poetry_declaration=poetry_declaration,
             )
         return _failed_compile_result(process, stderr, unavailable_formats)
     try:
@@ -2665,7 +2693,7 @@ def _compiler_authority(
     if not project_compiler:
         return "fixed-target"
     if source_spec is None:
-        return "project-manifest" if _poetry_compiler(pyproject) is not None else "default"
+        return "default"
     return "source-exact" if parse_version(source_spec) is not None else "source-range"
 
 
@@ -2689,8 +2717,6 @@ def _compiler_declarations(
             declarations.append(
                 CompilerDeclaration("source-pragma", source_spec, str(path.resolve()))
             )
-        elif _is_uv_run_command(command) and (poetry := _poetry_compiler(pyproject)) is not None:
-            declarations.append(poetry.declaration)
     else:
         target_version = _command_vyper_version(command)
         if target_version is not None:
@@ -3206,11 +3232,21 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | None:
     if pyproject is None:
         return None
     match _project_data(pyproject):
-        case {"tool": {"poetry": {"dependencies": {"vyper": str(spec)}}}}:
+        case {"tool": {"poetry": {"dependencies": {**dependencies}}}}:
+            dependency = next(
+                (
+                    value
+                    for name, value in dependencies.items()
+                    if _normalized_dependency_name(name) == "vyper"
+                ),
+                None,
+            )
+        case _:
+            return None
+    match dependency:
+        case str(spec):
             pass
-        case {"tool": {"poetry": {"dependencies": {"vyper": {"version": str(spec)} as entry}}}} if (
-            len(entry) == 1
-        ):
+        case {"version": str(spec)} as entry if len(entry) == 1:
             pass
         case _:
             return None
@@ -3218,14 +3254,25 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | None:
         return None
     try:
         specifiers = _poetry_version_specifiers(spec.strip())
+        version = _poetry_version(specifiers)
     except (InvalidVersion, InvalidSpecifier):
         return None
-    version = next((v for v in reversed(KNOWN_VERSIONS) if specifiers.contains(v)), None)
     if version is None:
         return None
     return _PoetryCompiler(
         str(version), CompilerDeclaration("project", f"vyper{specifiers}", str(pyproject.resolve()))
     )
+
+
+def _poetry_version(specifiers: SpecifierSet) -> Version | None:
+    if len(specifiers) == 1:
+        clause = next(iter(specifiers))
+        if clause.operator == "==" and not clause.version.endswith(".*"):
+            return Version(clause.version)
+    matches = tuple(specifiers.filter(KNOWN_VERSIONS, prereleases=True))
+    if not specifiers.prereleases:
+        matches = tuple(version for version in matches if not version.is_prerelease) or matches
+    return max(matches, default=None)
 
 
 def _poetry_version_specifiers(spec: str) -> SpecifierSet:
