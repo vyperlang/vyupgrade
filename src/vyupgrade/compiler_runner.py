@@ -372,7 +372,7 @@ def _external_calls_0310(compiler_data):
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
     divisions = _division_ids(compiler_data)
-    if not original and not divisions.integer and not divisions.erased:
+    if not original and divisions is None:
         return None
     calls = []
     member_calls = []
@@ -425,8 +425,8 @@ def _external_calls_0310(compiler_data):
         "source_sha256sum": source_sha256sum,
         "calls": calls,
         "member_calls": member_calls,
-        "integer_divisions": divisions.integer,
-        "erased_divisions": divisions.erased,
+        "integer_divisions": divisions.integer if divisions is not None else None,
+        "erased_divisions": divisions.erased if divisions is not None else None,
     }
 
 
@@ -440,7 +440,7 @@ class _DivisionFold:
     def __init__(self, module: vy_ast.Module, candidates: dict[int, str]) -> None:
         self.module = module
         self.candidates = candidates
-        self.integer: set[int] = set()
+        self.is_integer: dict[int, bool] = {}
         self.get_children = module.get_children
         self.get_descendants = module.get_descendants
 
@@ -452,37 +452,36 @@ class _DivisionFold:
             self.candidates.get(old.node_id) == old.src
             and isinstance(old, vy_ast.BinOp)
             and isinstance(old.op, vy_ast.Div)
-            and isinstance(new, vy_ast.Int)
+            and isinstance(new, (vy_ast.Int, vy_ast.Decimal))
         ):
-            self.integer.add(old.node_id)
+            self.is_integer[old.node_id] = isinstance(new, vy_ast.Int)
 
 
-def _division_ids(compiler_data: CompilerData) -> _DivisionIds:
+def _division_ids(compiler_data: CompilerData) -> _DivisionIds | None:
     from vyper import ast as vy_ast
     from vyper.semantics.types.primitives import IntegerT
 
     original = {
         node.node_id: node.src
-        for node in compiler_data.vyper_module.get_descendants(vy_ast.BinOp)
+        for node in compiler_data.vyper_module.get_descendants((vy_ast.BinOp, vy_ast.AugAssign))
         if isinstance(node.op, vy_ast.Div)
     }
     if not original:
-        return _DivisionIds([], [])
+        return None
 
     nodes = {
         node.node_id: node
         for node in compiler_data.vyper_module_folded.get_descendants()
         if original.get(node.node_id) == node.src
     }
-    integer = {
-        node_id for node_id, node in nodes.items()
-        if isinstance(node, vy_ast.Int)
-        or (
-            isinstance(node, vy_ast.BinOp)
-            and isinstance(node.op, vy_ast.Div)
-            and isinstance(node._metadata.get("type"), IntegerT)
-        )
-    }
+    integer: set[int] = set()
+    for node_id, node in nodes.items():
+        if isinstance(node, vy_ast.Int):
+            integer.add(node_id)
+        elif isinstance(node, (vy_ast.BinOp, vy_ast.AugAssign)) and isinstance(node.op, vy_ast.Div):
+            value = node.target if isinstance(node, vy_ast.AugAssign) else node
+            if isinstance(value._metadata.get("type"), IntegerT):
+                integer.add(node_id)
     missing = original.keys() - nodes.keys()
     if missing:
         # A constant declaration can be removed after its quotient already folded to an integer.
@@ -490,8 +489,9 @@ def _division_ids(compiler_data: CompilerData) -> _DivisionIds:
             deepcopy(compiler_data.vyper_module), {node_id: original[node_id] for node_id in missing}
         )
         vy_ast.folding.fold(fold)
-        integer.update(fold.integer)
-    return _DivisionIds(sorted(integer), sorted(missing - integer))
+        integer.update(node_id for node_id, is_integer in fold.is_integer.items() if is_integer)
+        missing -= fold.is_integer.keys()
+    return _DivisionIds(sorted(integer), sorted(missing))
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

@@ -49,6 +49,12 @@ def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> 
         "        return -1 / abs(a)\n"
         "    if b == 3:\n"
         "        return abs(a) / -1\n"
+        "    if b == 4:\n"
+        "        x: int256 = a\n"
+        "        x /= b\n"
+        "        return x / b\n"
+        "    if b == 5:\n"
+        "        return (8 / 2) + 1\n"
         "    return ((abs(a))  # keep / in the comment\n"
         "            / max(abs(b), 1))\n"
         "@external\n@pure\ndef decimal_quotient(a: int256, b: int256) -> int256:\n"
@@ -65,6 +71,8 @@ def test_real_integer_division_uses_compiler_types_for_calls(tmp_path: Path) -> 
     assert "abs(a) // abs(b) // 2" in result
     assert "-1 // abs(a)" in result
     assert "abs(a) // -1" in result
+    assert "x //= b\n        return x // b" in result
+    assert "return (8 // 2) + 1" in result
     assert "convert(a, decimal) / convert(b, decimal)" in result
 
 
@@ -87,6 +95,25 @@ def test_real_integer_division_does_not_guess_at_erased_quotients(tmp_path: Path
     assert path.read_text() == original
 
 
+def test_real_decimal_only_division_bypasses_integer_guessing(tmp_path: Path) -> None:
+    path = tmp_path / "entry.vy"
+    path.write_text(
+        "# @version 0.3.10\n@external\n@pure\ndef f(a: decimal):\n"
+        "    assert a / MAX_DECIMAL > MIN_DECIMAL\n"
+        "    assert (3.0 / 2.0) + 1.0 > a\n"
+    )
+    report = tmp_path / "report.json"
+
+    assert main(
+        [str(path), "--check", "--format", "none", "--target-version", "0.5.0b1",
+         "--select", "VY001,VY050,VYD004", "--report-json", str(report)]
+    ) == 2  # The target no longer defines the legacy decimal constants.
+    entry = json.loads(report.read_text())["files"][0]
+    assert entry["validation"]["source_compile"] == "passed"
+    assert all(fix["rule"] != "VY050" for fix in entry["fixes"])
+    assert all(diag["rule"] != "VYD004" for diag in entry["diagnostics"])
+
+
 def test_real_integer_division_preserves_other_compiler_rewrites(tmp_path: Path) -> None:
     (tmp_path / "reader.json").write_text(
         '[{"type":"function","name":"read","inputs":[],"outputs":[{"name":"","type":"int256"}],'
@@ -95,10 +122,11 @@ def test_real_integer_division_preserves_other_compiler_rewrites(tmp_path: Path)
     path = tmp_path / "entry.vy"
     path.write_text(
         "# @version ^0.3.7\nimport reader as Reader\n"
+        "xs: uint256[8 / 2]\n"
         "event Quotient:\n    value: int256\n"
         "@external\ndef quotient(a: int256, b: int256, oracle: address) -> int256:\n"
         "    log Quotient(abs(a) / abs(b))\n"
-        "    return abs(a) / abs(b) + Reader(oracle).read()\n"
+        "    return abs(a) / abs(b) + Reader(oracle).read() + convert(self.xs[0], int256)\n"
         '@external\n@pure\ndef fail():\n    raise "é\\xff"\n',
         encoding="utf-8",
     )
@@ -108,6 +136,7 @@ def test_real_integer_division_preserves_other_compiler_rewrites(tmp_path: Path)
     ) == 0
     result = path.read_text(encoding="utf-8")
     assert "abs(a) // abs(b) + staticcall Reader(oracle).read()" in result
+    assert "xs: uint256[8 // 2]" in result
     assert "log Quotient(value=abs(a) // abs(b))" in result
     assert "raise convert(b'\\xe9\\xff', String[2])" in result
 

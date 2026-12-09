@@ -79,9 +79,9 @@ def _align(
         if any(token.type == NAME and token.string in changed_bindings for token in left):
             return None
         division_replacements = {
-            token.start: "//"
+            token.start: "/" + token.string
             for token in left
-            if token.string == "/" and original.offset(token.start) in divisions
+            if token.string in {"/", "/="} and original.offset(token.start) in divisions
         }
         if len(left) == len(right) and all(
             a.string == b.string
@@ -102,9 +102,9 @@ def _align(
         start = original.offset(left[0].start)
         end = original.offset(left[-1].end)
         division_edits: list[TextEdit] = []
-        for position, replacement in division_replacements.items():
+        for position in division_replacements:
             offset = original.offset(position) - start
-            division_edits.append(TextEdit(offset, offset + 1, replacement))
+            division_edits.append(TextEdit(offset, offset + 1, "//"))
         before = apply_edits(original.source[start:end], division_edits)
         after = current.source[current.offset(right[0].start) : current.offset(right[-1].end)]
         if (before, after) not in statements:
@@ -204,14 +204,15 @@ def compiler_division_offsets(context: RuleContext) -> DivisionOffsets | None:
     proven, missing = set(integer), set(erased)
     mask = code_mask(source)
     offsets: dict[int, int] = {}
-    for node in iter_nodes(module, "BinOp"):
-        node_id = node["node_id"]
+    for node in iter_nodes(module):
+        node_id = node.get("node_id")
         if node_id not in proven and node_id not in missing:
             continue
         # Vyper 0.3.10's raw span can omit the sign of a negative literal.
         # The slash is still between the raw operand spans.
-        left = node_span(node["left"])
-        right = node_span(node["right"])
+        augmented = node["ast_type"] == "AugAssign"
+        left = node_span(node["target"] if augmented else node["left"])
+        right = node_span(node["value"] if augmented else node["right"])
         if (
             left is None or right is None
             or left.source_id != module_span.source_id or right.source_id != module_span.source_id
@@ -262,12 +263,14 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
     original, current = _Tokens(context.original_source), _Tokens(context.source)
     if not _same_import_bindings(original, current, context.prior_fixes):
         return None
-    before = parse_source_facts(context.original_source)
     division_facts = (
         compiler_division_offsets(context) if any(fix.rule == "VY050" for fix in context.prior_fixes)
         else None
     )
     divisions = division_facts.integer if division_facts is not None else frozenset()
+    before = parse_source_facts(apply_edits(context.original_source, [
+        TextEdit(offset, offset + 1, "//") for offset in divisions
+    ]))
     module_body = module["body"]
     renames = _identifier_renames(context, module_body, before)
     aliases = dict(renames)

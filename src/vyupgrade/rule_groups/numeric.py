@@ -68,10 +68,7 @@ def _integer_division(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    if (
-        not any(fix.rule == "VY125" for fix in rule_context.prior_fixes)
-        and compiler_division_offsets(rule_context) is not None
-    ):
+    if compiler_division_offsets(rule_context) is not None:
         return source, [], []
     facts = rule_context.facts
     plan = RuleEdits()
