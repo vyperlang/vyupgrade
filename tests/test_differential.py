@@ -667,11 +667,13 @@ def test_legacy_shift_rewrites_bounded_loop_products(tmp_path: Path, bound: str)
 N: constant(int128) = 4
 
 interface Token:
-    def decimals(tag: Bytes[8]) -> uint256: view
+    def decimals(tag: Bytes[8]) -> uint256: nonpayable
+
+reads: public(uint256)
 
 @external
-@pure
 def decimals(tag: Bytes[8]) -> uint256:
+    self.reads += 1
     return len(tag)
 
 @external
@@ -683,7 +685,6 @@ def f() -> uint256:
     return d
 
 @external
-@view
 def g(t: address) -> uint256:
     d: uint256 = 0
     for i in range({bound}):
@@ -719,7 +720,6 @@ def exact_limit() -> uint256:
     assert decision.status == "waived", batch.reports
     assert "shift(" not in entry.rewrite.source
     assert "convert(i * 8, int128)" not in entry.rewrite.source
-    assert entry.rewrite.source.count("staticcall Token(t).decimals(b'''a\n#b''')") == 1
     original = _deploy(path, source, "0.2.15")
     migrated = _deploy(path, entry.rewrite.source, "0.5.0b1")
     assert _call(original, "f()") == _call(migrated, "f()") == 0x01010101
@@ -727,7 +727,16 @@ def exact_limit() -> uint256:
     assert _call(original, "exact_limit()") == _call(migrated, "exact_limit()") == 1
     expected_nested = 4 * sum(1 << (16 * i) for i in range(4))
     for deployment in (original, migrated):
-        assert _call(deployment, "g(address)", int(deployment[2], 16)) == expected_nested
+        vm, sender, address = deployment
+        target = int(address, 16)
+        assert _call(deployment, "g(address)", target) == expected_nested
+        assert _call(deployment, "reads()") == 0
+        tx = vm.send_transaction({
+            "from": sender, "to": address, "gas": 300_000,
+            "data": _calldata("g(address)", (target,)),
+        })
+        assert vm.get_transaction_receipt(tx)["status"] == 1
+        assert _call(deployment, "reads()") == 4
 
 
 @pytest.mark.parametrize(
