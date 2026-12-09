@@ -19,6 +19,7 @@ from vyupgrade.compiler import (
     CompileResult,
     compare_artifact_details,
     compare_artifacts,
+    compile_source_ast,
     compile_source_file,
     compile_target_source,
     unavailable_validation_artifacts,
@@ -2361,6 +2362,7 @@ value: public(uint256)
         ('vyper = {version = "^0.3.8, !=0.3.10"}', "0.3.9", "", ()),
         ('vyper = "~0.3.8, !=0.3.10"', "0.3.9", "", ()),
         ('vyper = ">=0.3.8"', "0.4.3", "", ()),
+        ('vyper = "0.4"', "0.4.0", "", ()),
         ('vyper = "*"', "0.4.3", "", ()),
         ('vyper = ">=0.4.0, ==0.4.1b4"', "0.4.1b4", "", ()),
         ('vyper = "===0.4.1b4"', "0.4.1b4", "", ()),
@@ -2368,11 +2370,13 @@ value: public(uint256)
         ('vyper = "0.3.10"', "0.3.9", "", ("--source-version", ">=0.3.9,<0.5")),
         ('vyper = "==0.3.10, !=0.3.10"', None, "", ()),
         ('vyper = "^invalid"', None, "", ()),
+        ('vyper = ","', None, "", ()),
+        ('vyper = {version = 310}', None, "", ()),
     ],
     ids=[
         "mixed-case", "caret-with-exclusion", "tilde-with-exclusion", "open-range",
-        "wildcard", "exact-beta", "arbitrary-equality", "config-pin", "cli-range-floor",
-        "unsatisfiable", "malformed",
+        "short-pin", "wildcard", "exact-beta", "arbitrary-equality", "config-pin",
+        "cli-range-floor", "unsatisfiable", "malformed", "empty-clauses", "numeric-version",
     ],
 )
 def test_real_poetry_compiler_validates_source_without_pragma(
@@ -2415,6 +2419,23 @@ def test_real_poetry_compiler_validates_source_without_pragma(
         assert source["failure_origin"] == "environment"
         assert source["compiler_started"] is False
         assert str(manifest) in file_report["source_error"]
+
+
+def test_real_poetry_compiler_for_dependency_ast(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text('[tool.poetry.dependencies]\nvyper = "0.3.10"\n')
+    contract = tmp_path / "dependency.vy"
+    contract.write_text("owner: public(address)\n")
+    config = Config(paths=(contract,))
+
+    inferred = compile_source_ast(contract, config, None)
+    assert inferred.status == "passed"
+    assert inferred.resolved_compiler == "0.3.10"
+    assert inferred.compiler_authority == "project-manifest"
+
+    explicit = compile_source_ast(contract, config, "0.3.9")
+    assert explicit.status == "passed"
+    assert explicit.resolved_compiler == "0.3.9"
+    assert explicit.compiler_authority == "default"
 
 
 def test_real_conflicting_project_and_source_declarations_are_environment_origin(

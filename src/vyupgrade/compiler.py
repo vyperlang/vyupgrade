@@ -3250,35 +3250,40 @@ def _poetry_compiler(pyproject: Path | None) -> _PoetryCompiler | CompileResult 
         case _:
             return None
     match dependency:
-        case str(spec):
+        case {"version": raw_spec} as entry if len(entry) == 1:
             pass
-        case {"version": str(spec)} as entry if len(entry) == 1:
-            pass
-        case _:
+        case None | list() | dict():
             return None
+        case raw_spec:
+            pass
     if _project_has_vyper_requirement(pyproject):
         return None
     manifest = pyproject.resolve()
-    spec = spec.strip()
     try:
-        if not spec:
-            raise InvalidSpecifier("expected a version constraint")
-        clauses = (_poetry_version_clause(clause) for clause in spec.split(","))
-        specifiers = SpecifierSet(",".join(clauses))
+        match raw_spec:
+            case str(spec):
+                specifiers = _poetry_specifiers(spec)
+            case _:
+                raise InvalidSpecifier("expected a version constraint string")
         version = _poetry_version(specifiers)
         if version is None:
             raise ProjectEnvironmentError("no known Vyper release matches")
+        base = version.base_version
+        full_base = base + ".0" * max(0, 3 - len(version.release))
+        if parse_version(full_base) is None:
+            raise ProjectEnvironmentError(f"unsupported Vyper version {version}")
+        version_pin = full_base + str(version).removeprefix(base)
     except (InvalidVersion, InvalidSpecifier, ProjectEnvironmentError) as exc:
         return CompileResult(
             "failed",
-            stderr=f"{manifest}: Poetry Vyper requirement {spec!r}: {exc}",
+            stderr=f"{manifest}: Poetry Vyper requirement {raw_spec!r}: {exc}",
             dependency_context=DependencyContext(mode="project", project_root=str(manifest.parent)),
             failure_origin="environment",
             compiler_authority="project-manifest",
-            compiler_declarations=(CompilerDeclaration("project", f"vyper {spec}", str(manifest)),),
+            compiler_declarations=(CompilerDeclaration("project", f"vyper {raw_spec}", str(manifest)),),
         )
     return _PoetryCompiler(
-        str(version), CompilerDeclaration("project", f"vyper{specifiers}", str(manifest))
+        version_pin, CompilerDeclaration("project", f"vyper{specifiers}", str(manifest))
     )
 
 
@@ -3294,8 +3299,14 @@ def _poetry_version(specifiers: SpecifierSet) -> Version | None:
     return max(matches, default=None)
 
 
-def _poetry_version_clause(clause: str) -> str:
-    spec = clause.strip()
+def _poetry_specifiers(spec: str) -> SpecifierSet:
+    clauses = tuple(part.strip() for part in spec.split(","))
+    if not any(clauses):
+        raise InvalidSpecifier("expected a version constraint")
+    return SpecifierSet(",".join(_poetry_version_clause(clause) for clause in clauses))
+
+
+def _poetry_version_clause(spec: str) -> str:
     if spec == "*":
         return ""
     if spec.startswith("^") or (spec.startswith("~") and not spec.startswith("~=")):
