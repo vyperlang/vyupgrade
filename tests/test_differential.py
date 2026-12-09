@@ -227,6 +227,11 @@ def test_shift_rewrites_a_compiler_typed_expression_amount(tmp_path: Path, versi
 @pure
 def f(x: uint256, k: int256) -> uint256:
     return shift(x, unsafe_sub(k, 195))
+
+@external
+@pure
+def zero_distance(x: uint256) -> uint256:
+    return shift(x, empty(int256))
 """
     entry = _validated_migration(tmp_path, source, "0.5.0b1")
     assert "shift(" not in entry.rewrite.source
@@ -237,6 +242,9 @@ def f(x: uint256, k: int256) -> uint256:
         x, k = 0xF0, amount + 195
         signature = "f(uint256,int256)"
         assert _call(original, signature, x, k) == _call(migrated, signature, x, k)
+    assert _call(original, "zero_distance(uint256)", 240) == _call(
+        migrated, "zero_distance(uint256)", 240
+    ) == 240
 
 
 @pytest.mark.parametrize("version", ["0.3.7", "0.3.8", "0.3.9", "0.3.10"])
