@@ -209,7 +209,7 @@ def _bitwise(
                 if not edits:
                     break
                 current = apply_edits(current, edits)
-                compiler_types.apply_edits(edits, drop_on_call_overlap=True)
+                compiler_types.apply_edits(edits)
                 fixes.extend(new_fixes)
     if rewrite_shifts:
         current_context = rule_context.with_source(current)

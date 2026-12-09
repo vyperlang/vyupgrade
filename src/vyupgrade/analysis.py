@@ -83,13 +83,6 @@ class SourceFacts:
     _source: str = field(default="", repr=False, compare=False)
 
     @cached_property
-    def module_integer_constant_names(self) -> frozenset[str]:
-        return frozenset(
-            name for name, annotation in self.global_vars.items()
-            if re.match(r"(?:public\s*\(\s*)?constant\s*\(\s*(?:\(\s*)*u?int\d*\s*\)", annotation)
-        )
-
-    @cached_property
     def module_integer_constants(self) -> dict[str, int]:
         # In valid source, locals cannot shadow a module constant. Rule-only
         # clients can supply invalid source, so reject any ambiguous binding.

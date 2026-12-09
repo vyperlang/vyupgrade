@@ -61,17 +61,18 @@ def runtime_shift_replacement(
         return None
     constants = constant_values or {}
     if compiler_types is None:
-        declared_constants = facts.module_integer_constant_names.union(constants)
         if (
-            any(isinstance(node, ast.Name) and node.id in declared_constants for node in ast.walk(value_expr))
-            or not _constants_in_shift_arithmetic(amount_expr, declared_constants, constants)
+            any(isinstance(node, ast.Name) and node.id in constants for node in ast.walk(value_expr))
+            or not _constants_in_shift_arithmetic(amount_expr, constants)
         ):
             return None
         try:
             value_type = _integer_expression_type(value_expr, vars_for_line, facts, constants)
             if value_type not in ("int256", "uint256"):
                 return None
-            amount_type = _integer_expression_type(amount_expr, vars_for_line, facts, constants)
+            amount_type = _integer_expression_type(
+                amount_expr, vars_for_line, facts, constants, arithmetic_only=True,
+            )
         except RecursionError:
             return None
     else:
@@ -122,16 +123,12 @@ class ShiftAmountTypes:
         site = self._sites.get(call_start)
         return site.types if site is not None else None
 
-    def apply_edits(self, edits: list[TextEdit], *, drop_on_call_overlap: bool = False) -> None:
+    def apply_edits(self, edits: list[TextEdit]) -> None:
         sites = {}
         for call_start, site in self._sites.items():
             call_offset = amount_offset = 0
-            span_start = call_start if drop_on_call_overlap else site.span.start
             for edit in edits:
-                if (
-                    edit.start <= call_start < edit.end
-                    or (edit.start < site.span.end and span_start < edit.end)
-                ):
+                if edit.start < site.span.end and call_start < edit.end:
                     break
                 delta = len(edit.replacement) - (edit.end - edit.start)
                 if edit.end <= call_start:
@@ -218,7 +215,7 @@ def _inline_integer_constants(expr: str, tree: ast.expr, constants: dict[str, in
 
 
 def _constants_in_shift_arithmetic(
-    expr: ast.expr, declared_constants: frozenset[str], constants: dict[str, int],
+    expr: ast.expr, constants: dict[str, int],
 ) -> bool:
     arithmetic = [expr]
     allowed = set()
@@ -237,14 +234,14 @@ def _constants_in_shift_arithmetic(
         ):
             allowed.add(node.args[0])
     return all(
-        node in allowed and node.id in constants
-        for node in ast.walk(expr)
-        if isinstance(node, ast.Name) and node.id in declared_constants
+        node in allowed for node in ast.walk(expr)
+        if isinstance(node, ast.Name) and node.id in constants
     )
 
 
 def _integer_expression_type(
     expr: ast.expr, vars_for_line: dict[str, str], facts: SourceFacts, constants: dict[str, int],
+    *, arithmetic_only: bool = False,
 ) -> str | None:
     if isinstance(expr, ast.Constant) or (isinstance(expr, ast.Name) and expr.id in constants):
         return None
@@ -253,22 +250,33 @@ def _integer_expression_type(
         and expr.func.id not in {"convert", "empty", "min", "max"}
     ):
         return None
-    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub, ast.Invert)):
-        return _integer_expression_type(expr.operand, vars_for_line, facts, constants)
+    if isinstance(expr, ast.UnaryOp):
+        if not (
+            isinstance(expr.op, (ast.UAdd, ast.USub))
+            or (not arithmetic_only and isinstance(expr.op, ast.Invert))
+        ):
+            return None
+        return _integer_expression_type(
+            expr.operand, vars_for_line, facts, constants, arithmetic_only=arithmetic_only,
+        )
     if isinstance(expr, ast.IfExp):
+        if arithmetic_only:
+            return None
         operands = (expr.body, expr.orelse)
     elif (
         isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
         and expr.func.id in {"min", "max"}
     ):
+        if arithmetic_only:
+            return None
         operands = expr.args
     elif isinstance(expr, ast.BinOp):
-        if isinstance(expr.op, (ast.LShift, ast.RShift)):
+        if not arithmetic_only and isinstance(expr.op, (ast.LShift, ast.RShift)):
             return _integer_expression_type(expr.left, vars_for_line, facts, constants)
-        if not isinstance(expr.op, (
-            ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod,
-            ast.BitAnd, ast.BitOr, ast.BitXor,
-        )):
+        if not (
+            isinstance(expr.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod))
+            or (not arithmetic_only and isinstance(expr.op, (ast.BitAnd, ast.BitOr, ast.BitXor)))
+        ):
             return None
         operands = (expr.left, expr.right)
     else:
@@ -285,7 +293,9 @@ def _integer_expression_type(
             or (isinstance(literal, ast.Name) and literal.id in constants)
         ):
             continue
-        typ = _integer_expression_type(operand, vars_for_line, facts, constants)
+        typ = _integer_expression_type(
+            operand, vars_for_line, facts, constants, arithmetic_only=arithmetic_only,
+        )
         if typ is None:
             return None
         operand_types.add(typ)

@@ -367,12 +367,12 @@ def f(x: uint256, k: int128, n: uint8) -> uint256:
 """
     config = Config(paths=(tmp_path,), target_version="0.5.0b1")
     rewritten = apply_rules(source, config)
-    assert ("shift(" in rewritten.source) == compiler_only
-    assert any(diag.rule == "VYD012" for diag in rewritten.diagnostics) == compiler_only
+    assert "shift(" in rewritten.source
+    assert any(diag.rule == "VYD012" for diag in rewritten.diagnostics)
     entry = _validated_migration(tmp_path, source, "0.5.0b1")
     assert "shift(" not in entry.rewrite.source
     original = _deploy(entry.path, source, "0.3.10")
-    migrated = _deploy(entry.path, entry.rewrite.source if compiler_only else rewritten.source, "0.5.0b1")
+    migrated = _deploy(entry.path, entry.rewrite.source, "0.5.0b1")
     for k in (-1, 0, 1):
         assert _call(original, "f(uint256,int128,uint8)", 240, k, 1) == _call(
             migrated, "f(uint256,int128,uint8)", 240, k, 1
@@ -422,7 +422,7 @@ from vyper.interfaces import ERC20
 @pure
 def f(x: uint256, k: int256, token: ERC20) -> uint256:
     y: uint256 = x / 2
-    return shift(shift(y, 1), unsafe_sub(k / 2, 195))
+    return shift(y * 2, unsafe_sub(k / 2, 195))
 
 @external
 @pure
@@ -443,6 +443,18 @@ def g(x: uint256, data: Bytes[32]) -> uint256:
             _outcome(d, "f(uint256,int256,address)", 2**255, k, 0)
             for d in (original, migrated)
         ] == [expected, expected]
+
+
+
+def test_shift_drops_compiler_types_after_a_nested_value_rewrite(tmp_path: Path) -> None:
+    entry = _validated_migration(tmp_path, """# @version 0.3.10
+@external
+@pure
+def f(x: uint256, k: int256) -> uint256:
+    return shift(shift(x, 1), unsafe_sub(k, 195))
+""", "0.5.0b1")
+    assert "return shift((x << 1), unsafe_sub(k, 195))" in entry.rewrite.source
+    assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
 
 
 def test_shift_rewrites_a_bitwise_value_proven_by_its_operands(tmp_path: Path) -> None:
@@ -673,20 +685,39 @@ def f(x: uint256, k: uint256, flag: bool) -> uint256:
         assert _call(deployment, "f(uint256,uint256,bool)", 3, 5, 1) == 3
 
 
-def test_shift_diagnoses_unevaluated_constant_in_amount_condition(tmp_path: Path) -> None:
-    source = """# @version 0.3.10
-C: constant(uint256) = min(255, 256)
+@pytest.mark.parametrize("declaration", [
+    "C: constant(uint256) = min(255, 256)",
+    "(C): constant(uint256) = min(255, 256)",
+    "C: constant (uint256) = min(255, 256)",
+])
+@pytest.mark.parametrize(("amount", "edited_amount", "expected"), [
+    (
+        "k if unsafe_add(C, 1 if flag and bitwise_and(x, x) > 0 else 0) == 0 else 0",
+        "k if unsafe_add(C, 1 if flag and (x & x) > 0 else 0) == 0 else 0",
+        6,
+    ),
+    (
+        "k << unsafe_add(C, bitwise_and(x, x) % 2)",
+        "k << unsafe_add(C, (x & x) % 2)",
+        3,
+    ),
+])
+def test_shift_diagnoses_unevaluated_constant_in_complex_amount(
+    tmp_path: Path, declaration: str, amount: str, edited_amount: str, expected: int,
+) -> None:
+    source = f"""# @version 0.3.10
+{declaration}
 
 @external
 @pure
-def f(x: uint256, k: uint8, flag: bool) -> uint256:
-    return shift(x, k if unsafe_add(C, 1 if flag and bitwise_and(x, x) > 0 else 0) == 0 else 0)
+def f(x: uint256, k: uint256, flag: bool) -> uint256:
+    return shift(x, {amount})
 """
     entry = _validated_migration(tmp_path, source, "0.4.3")
-    assert "shift(x, k if unsafe_add(C, 1 if flag and (x & x) > 0 else 0) == 0 else 0)" in entry.rewrite.source
+    assert f"shift(x, {edited_amount})" in entry.rewrite.source
     assert any(diag.rule == "VYD012" for diag in entry.rewrite.diagnostics)
     original = _deploy(entry.path, source, "0.3.10")
-    assert _call(original, "f(uint256,uint8,bool)", 3, 1, 1) == 6
+    assert _call(original, "f(uint256,uint256,bool)", 3, 1, 1) == expected
 
 
 def test_shift_does_not_infer_a_bare_name_from_storage(tmp_path: Path) -> None:

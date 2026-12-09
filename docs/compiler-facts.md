@@ -140,9 +140,10 @@ The rule carries whole folded integer values and named integer constants from
 the analyzed AST. Other integer folds within operands require manual review.
 Before VY111 starts, the call must match the current text and bindings,
 accounting for VY050 integer-division edits. The rule carries that match
-through VY110 bitwise edits outside the shift call. A nested shift rewrite can
-carry the outer call's type forward when the amount is unchanged. The
-rewrite checks both operands for side effects before emitting shift operators.
+through VY110 bitwise edits outside the shift call. Edits to either operand,
+including a nested VY111 rewrite, invalidate the original types and folded
+values. The rewrite checks both operands for side effects before emitting
+shift operators.
 
 `VYD025` flags an interface edit that could turn a read-only external call
 into a state-changing call, reject a previously permitted call, or make an
