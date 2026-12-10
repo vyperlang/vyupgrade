@@ -1277,8 +1277,8 @@ def _source_evidence_formats(config: Config) -> tuple[str, ...]:
     if target is None:
         return ()
     formats = []
-    call_codes = {"VY040", "VY041", "VYD003", "VY057"}
-    selected = (call_codes & config.select) if config.select else call_codes
+    legacy_codes = {"VY040", "VY041", "VYD003", "VY057", "VY133"}
+    selected = (legacy_codes & config.select) if config.select else legacy_codes
     if target >= Version("0.4.0") and selected - config.ignore:
         formats.append("external_calls_v1")
     if _wants_interface_ast(config):

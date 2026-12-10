@@ -192,6 +192,9 @@ modern Python interpreter.
 
 ### v0.4.0
 
+- Local `.vy` imports load modules instead of legacy interfaces: `VY133`
+  removes bare self-imports and their redundant `implements` declarations
+  when Vyper 0.3.10 confirms the self-binding and the alias has no other use.
 - Constructor visibility changed to `@deploy`: `VY002` removes invalid
   constructor visibility decorators and inserts `@deploy`.
 - Named reentrancy locks removed. `VY090` preserves the guard on internal

@@ -35,6 +35,63 @@ def _tree_sha256(root: Path) -> str:
     return digest.hexdigest()
 
 
+@pytest.mark.parametrize(
+    ("target", "import_line", "runtime_use", "extra_args", "expected_exit"),
+    [
+        ("0.5.0b1", "import Vault as API", "", [], 0),
+        ("0.4.3", "import Vault as API", "", ["--select", "VY001,VY133"], 0),
+        ("0.5.0b1", "import Vault as API", "peer: API\n", [], 2),
+        ("0.5.0b1", "from . import Vault as API", "", [], 2),
+    ],
+)
+def test_real_legacy_self_interface_import(
+    tmp_path: Path, target: str, import_line: str, runtime_use: str,
+    extra_args: list[str], expected_exit: int,
+) -> None:
+    contract = tmp_path / "Vault.vy"
+    source = f"""# @version 0.3.10
+{import_line}  # interface import
+
+interface Reader:
+    def read(extra: uint256) -> uint256: view
+
+implements: Reader
+(implements): API  # contract's own interface
+
+{runtime_use}total: public(uint256)
+
+@external
+@view
+def read(extra: uint256 = 1) -> uint256:
+    return self.total + extra
+"""
+    contract.write_text(source)
+    report = tmp_path / "report.json"
+
+    assert main([
+        "--write", "--target-version", target, "--report-json", str(report),
+        *extra_args, str(contract),
+    ]) == expected_exit
+
+    file = json.loads(report.read_text())["files"][0]
+    validation = file["validation"]
+    assert validation["source_compile"] == "passed"
+    if expected_exit:
+        assert "vyper.exceptions.ImportCycle:" in file["target_error"]
+        assert contract.read_text() == source
+    else:
+        assert validation["target_compile"] == "passed"
+        assert validation["abi_equal"] is True
+        assert validation["method_ids_equal"] is True
+        assert validation["storage_layout_equal"] is True
+        result = contract.read_text()
+        assert import_line not in result
+        assert "(implements): API" not in result
+        assert "implements: Reader" in result
+        assert "\n# interface import\n" in result
+        assert "\n# contract's own interface\n" in result
+
+
 def test_real_legacy_source_error_uses_original_project_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

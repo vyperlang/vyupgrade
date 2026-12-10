@@ -857,6 +857,9 @@ Release: <https://github.com/vyperlang/vyper/releases/tag/v0.4.1>
 
 Release: <https://github.com/vyperlang/vyper/releases/tag/v0.4.0>
 
+- Local `.vy` imports load modules. Vyper 0.3.10 accepted a bare import of
+  the contract's own file as an interface. The same import is cyclic when it
+  loads the file as a module. [#3729](https://github.com/vyperlang/vyper/pull/3729)
 - Constructor visibility changed to `@deploy`. Implemented as part of the module/ownership work. [#3729](https://github.com/vyperlang/vyper/pull/3729)
 
   Before:

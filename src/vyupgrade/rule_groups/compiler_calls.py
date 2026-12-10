@@ -253,9 +253,11 @@ def _same_import_bindings(original: _Tokens, current: _Tokens, fixes: tuple[Fix,
         for f in fixes
         if f.rule == "VY020" and f.before.startswith("from ")
     }
-    return len(original.imports) == len(current.imports) and all(
+    removed = {tokens(f.before) for f in fixes if f.rule == "VY133"}
+    remaining = [entry for entry in original.imports if entry not in removed]
+    return len(remaining) == len(current.imports) and all(
         old == new or (old, new) in import_updates
-        for old, new in zip(original.imports, current.imports, strict=True)
+        for old, new in zip(remaining, current.imports, strict=True)
     )
 
 

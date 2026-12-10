@@ -38,6 +38,7 @@ from ..source import (
     span_is_code,
 )
 from ..versions import VyperVersion, version_pragmas
+from .legacy_interfaces import SELF_INTERFACE_RULE
 
 
 def _pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -1108,6 +1109,7 @@ EARLY_RULES = (
         runner=_ascii_string_literals,
         changes=(crossing("VY224", (0, 4, 0)), crossing("VYD024", (0, 4, 0))),
     ),
+    SELF_INTERFACE_RULE,
     Rule("pragma", runner=_pragma, changes=(target_update("VY001", (0, 3, 10)),)),
     Rule("legacy_decorators", runner=_legacy_decorators, changes=(target_floor("VY201", (0, 2, 1)),)),
     Rule("legacy_type_units", runner=_legacy_type_units, changes=(target_floor("VY202", (0, 2, 1)),)),
