@@ -87,6 +87,7 @@ shift, and numeric conversion rules use the same lookup. A rule can consult
 | Source compiler | Evidence | Use |
 | --- | --- | --- |
 | Managed Vyper 0.3.10 | Folded, type-checked call sites joined to the original syntax tree by node ID, span and method | Call mode, discarded return type, and the distinction between native array members and external methods |
+| Managed Vyper 0.3.10 | Legacy interface binding and alias uses in the original syntax tree | Redundant self-interface imports and `implements` declarations (`VY133`) |
 | Managed Vyper 0.4.3 | Annotated syntax trees for the compiled roots and imported modules, matched to the captured files by overlay path and source digest | Exceeded interface return bounds and call sites in the captured closure |
 | Vyper 0.5.0a3 and 0.5.0b1 | Public annotated syntax tree, including imported Vyper declarations | Ordered field names for a positional custom error when targeting 0.5.0b2 or later |
 | Other source versions, explicit 0.3.10 executables, or missing optional evidence | Current-source bindings and existing migration rules | Local rewrites and diagnostics for unresolved cases |
@@ -99,6 +100,11 @@ public annotated format in a separate query. Both queries must agree on the
 source snapshot, compiler identity and dependency context.
 
 ## Applying a fact after the source changes
+
+`VY133` uses the resolved interface source text and the compiler's AST to
+identify self-imports used only in `implements`. It removes those statements
+before the usual import and interface migrations. Calls through any remaining
+interfaces still use the original compiler's type evidence.
 
 Compiler positions belong to the original file. `CompilerSource` maps
 positions in the compiler's universal-newline text to the original source and

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 
+from ..ast_facts import compiler_source_sha256
 from ..models import Diagnostic, Fix
 from ..rule_helpers import (
     find_matching_open as _find_matching_open,
@@ -9,7 +10,7 @@ from ..rule_helpers import (
     line_match_starts_outside_string as _line_match_starts_outside_string,
     pre_021_context as _pre_021_context,
 )
-from ..rule_registry import Rule, RuleContext, target_floor
+from ..rule_registry import Rule, RuleContext, crossing, target_floor
 from ..source import (
     TextEdit,
     apply_edits,
@@ -17,6 +18,7 @@ from ..source import (
     code_mask,
     find_matching,
     line_number,
+    line_offsets,
     split_top_level_args,
     span_is_code,
 )
@@ -30,6 +32,31 @@ IMPORT_RENAMES = {
     "ERC721": "IERC721",
     "ERC1155": "IERC1155",
 }
+
+
+def _redundant_self_interface(
+    context: RuleContext,
+) -> tuple[str, list[Fix], list[Diagnostic]]:
+    source = context.source
+    original = context.original_source or source
+    evidence = context.compiler_facts.legacy_self_interface
+    if evidence is None or compiler_source_sha256(original) != evidence.source_sha256sum:
+        return source, [], []
+
+    offsets = [*line_offsets(original), len(original)]
+    last_end = offsets[evidence.statement_lines[-1]]
+    if source[:last_end] != original[:last_end]:
+        return source, [], []
+
+    edits, fixes = [], []
+    for line in evidence.statement_lines:
+        start = offsets[line - 1]
+        before = source[start:offsets[line]].rstrip("\r\n")
+        _, marker, comment = before.partition("#")
+        after = marker + comment
+        edits.append(TextEdit(start, start + len(before), after))
+        fixes.append(Fix("VY133", line, "removed redundant self-interface statement", before, after))
+    return apply_edits(source, edits), fixes, []
 
 
 def _legacy_maps_and_interfaces(
@@ -410,6 +437,12 @@ def _rewrite_legacy_map_type(text: str) -> str:
     return "".join(pieces)
 
 
+
+SELF_INTERFACE_RULE = Rule(
+    "redundant_self_interface",
+    runner=_redundant_self_interface,
+    changes=(crossing("VY133", (0, 4, 0)),),
+)
 
 RULES = (
     Rule(

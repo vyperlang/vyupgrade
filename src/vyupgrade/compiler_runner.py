@@ -15,6 +15,10 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vyper.compiler.phases import CompilerData
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
@@ -355,7 +359,9 @@ def _external_calls_0310(compiler_data):
     source = compiler_data.source_code
     if not source.endswith("\n"):
         return {}
-    source_sha256sum = hashlib.sha256(source[:-1].encode("utf-8")).hexdigest()
+    source = source[:-1]
+    source_sha256sum = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    self_interface_lines = _self_interface_lines_0310(compiler_data, source)
     # The regular semantic phase folds constants, including array bounds.
     # Only export calls whose ID, full span and method survive that transformation.
     original = {
@@ -364,7 +370,7 @@ def _external_calls_0310(compiler_data):
         if isinstance(node.func, vy_ast.Attribute)
         and not (isinstance(node.func.value, vy_ast.Name) and node.func.value.id == "self")
     }
-    if not original:
+    if not original and not self_interface_lines:
         return None
     calls = []
     member_calls = []
@@ -413,7 +419,43 @@ def _external_calls_0310(compiler_data):
                     else None,
                 }
             )
-    return {"source_sha256sum": source_sha256sum, "calls": calls, "member_calls": member_calls}
+    return {
+        "source_sha256sum": source_sha256sum,
+        "calls": calls,
+        "member_calls": member_calls,
+        "self_interface_lines": self_interface_lines,
+    }
+
+
+def _self_interface_lines_0310(data: CompilerData, source: str) -> list[int]:
+    from vyper import ast as vy_ast
+
+    module = data.vyper_module
+    own_imports = module.get_children(vy_ast.Import, {"name": Path(data.contract_name).stem})
+    if not own_imports:
+        return []
+    lines = source.split("\n")
+    removable = []
+    for imported in own_imports:
+        alias = imported.alias
+        binding = data.interface_codes[alias]
+        if binding["type"] != "vyper" or binding["code"] != source:
+            continue
+        declarations = module.get_children(vy_ast.ImplementsDecl, {"annotation.id": alias})
+        if not declarations:
+            continue
+        implemented = {entry.annotation.node_id for entry in declarations}
+        references = {node.node_id for node in module.get_descendants(vy_ast.Name, {"id": alias})}
+        if implemented != references:
+            continue
+        statements = [imported, *declarations]
+        if all(
+            node.lineno == node.end_lineno
+            and lines[node.lineno - 1].partition("#")[0].rstrip() == node.node_source_code
+            for node in statements
+        ):
+            removable.extend(node.lineno for node in statements)
+    return sorted(removable)
 
 
 def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, object]:

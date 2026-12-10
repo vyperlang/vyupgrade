@@ -412,12 +412,19 @@ class Config:
 
 
 @dataclass(frozen=True)
+class LegacySelfInterface:
+    source_sha256sum: str
+    statement_lines: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class CompilerFacts:
     """Optional rewrite evidence from one source compilation."""
 
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    legacy_self_interface: LegacySelfInterface | None = None
 
     @classmethod
     def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
@@ -425,7 +432,13 @@ class CompilerFacts:
             value = artifacts.get(name) if artifacts else None
             return value if isinstance(value, dict) else None
 
-        return cls(output("ast"), output("annotated_ast"), output("external_calls_v1"))
+        legacy = output("external_calls_v1")
+        self_interface = None
+        if legacy and "self_interface_lines" in legacy and legacy["self_interface_lines"]:
+            self_interface = LegacySelfInterface(
+                legacy["source_sha256sum"], tuple(legacy["self_interface_lines"])
+            )
+        return cls(output("ast"), output("annotated_ast"), legacy, self_interface)
 
 
 @dataclass
