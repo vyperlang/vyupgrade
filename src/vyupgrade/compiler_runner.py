@@ -442,9 +442,11 @@ def _self_interface_lines_0310(data: CompilerData, source: str) -> list[int]:
         if binding["type"] != "vyper" or binding["code"] != source:
             continue
         declarations = module.get_children(vy_ast.ImplementsDecl, {"annotation.id": alias})
+        if not declarations:
+            continue
         implemented = {entry.annotation.node_id for entry in declarations}
         references = {node.node_id for node in module.get_descendants(vy_ast.Name, {"id": alias})}
-        if not implemented or implemented != references:
+        if implemented != references:
             continue
         statements = [imported, *declarations]
         if all(
