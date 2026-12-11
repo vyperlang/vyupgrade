@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -1247,3 +1249,50 @@ def f(x: int256) -> int256:
 
     assert "for i: uint256 in range(1, 50):" in result.source
     assert "term //= (convert(i, int256) + 1)" in result.source
+
+
+@pytest.mark.parametrize(
+    ("parameters", "declaration", "indent"),
+    [
+        (", entries: DynArray[uint256, 2]", "", "    "),
+        ("", "    entries: uint256[2] = [1, 2]\n", "    "),
+        (", rows: uint256[2][1]", "    for entries in rows:\n", "        "),
+    ],
+    ids=["parameter", "local", "loop-target"],
+)
+def test_storage_map_and_shadowing_array_use_distinct_key_types(
+    config, parameters: str, declaration: str, indent: str
+) -> None:
+    source = f"""# @version 0.3.10
+entries: public(HashMap[int256, uint256])
+
+@external
+def f(i: int256, u: uint256{parameters}):
+{declaration}{indent}value: uint256 = entries[i]
+{indent}previous: uint256 = self.entries[i]
+{indent}self.entries[i] = value
+{indent}self.entries[convert(u, int256)] = previous
+"""
+
+    result = apply_rules(source, config())
+
+    assert "value: uint256 = entries[convert(i, uint256)]" in result.source
+    assert "previous: uint256 = self.entries[i]" in result.source
+    assert "self.entries[i] = value" in result.source
+    assert "self.entries[convert(u, int256)] = previous" in result.source
+
+
+@pytest.mark.parametrize("key", ["i", "convert(u, int256)"])
+def test_vetoed_map_key_edit_still_blocks_overlapping_convert(config, key: str) -> None:
+    source = f"""# @version 0.3.10
+very_long_storage_name_entries: HashMap[int256, int256]
+
+@external
+@view
+def f(very_long_storage_name_entries: DynArray[int256, 4], i: int256, u: uint256, xs: int256[4]) -> int128:
+    return convert(self.very_long_storage_name_entries[{key}] + xs[u], int128)
+"""
+
+    result = apply_rules(source, config())
+
+    assert f"return convert(self.very_long_storage_name_entries[{key}] + xs[u], int128)" in result.source
