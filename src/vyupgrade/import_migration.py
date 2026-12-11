@@ -66,7 +66,7 @@ def plan_sibling_imports(
         )
         if observation is None:
             sources = (
-                snapshot.legacy_import_sources(consumer.path)
+                snapshot.legacy_import_sources(consumer.path, consumer.validation.command)
                 if version is not None and version.release < (0, 4)
                 else snapshot.staged_sources(consumer.path)
             )
@@ -80,7 +80,7 @@ def plan_sibling_imports(
             if target not in local or PurePath(binding.request) != target.relative_to(importer.parent):
                 continue
             bindings.setdefault(importer, set()).add(binding.name)
-            if importer.parent not in observation.absolute_roots:
+            if observation.compiler_version == str(_LEGACY_IMPORT_VERSION):
                 candidates.setdefault(importer, set()).add(binding.name)
         votes.append(_ConsumerVote(observation.sources, bindings))
 

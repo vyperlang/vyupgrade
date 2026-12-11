@@ -105,14 +105,16 @@ for evidence. The reported validation compiler and results come from the
 ordinary validation compile.
 
 The rule makes a local import explicit when Vyper 0.4.0 establishes its
-binding and the observed consumers agree. The compiler's requested path must
-match the captured local file's relative path and suffix, and the resolved
-destination must match its canonical path and digest. A consumer known to use
-pre-0.4 Vyper can block rewrites in its own file and possible direct
-`.vy` interfaces. Legacy Vyper does not follow imports in those interfaces.
+binding and the observed consumers agree. A sibling directory listed as a
+search path can still be shadowed in newer Vyper. The compiler's requested
+path must match the captured local file's relative path and suffix, and the
+resolved destination must match its canonical path and digest. A consumer
+known to use pre-0.4 Vyper can block rewrites in its own file and possible
+direct `.vy` interfaces. The vote considers the entry's original and staged
+lookup roots. Legacy Vyper does not follow imports in those interfaces.
 The full staged file set is used when the entry cannot be lexed, its imports
-cannot be parsed, or a compiler with an unknown or newer version cannot
-confirm its imports.
+cannot be parsed, its legacy compile command is unavailable, or a compiler
+with an unknown or newer version cannot confirm its imports.
 `VYD015` asks for review when an import may need the rewrite and its binding
 remains unconfirmed.
 

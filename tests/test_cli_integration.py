@@ -700,14 +700,14 @@ def test_migrated_nested_interface_compiles_from_project_root(
         assert "ModuleNotFound: IB" in direct.stderr
 
 
-@pytest.mark.parametrize("legacy_import", ["none", "unrelated", "indirect", "shared"])
+@pytest.mark.parametrize("legacy_import", ["none", "unrelated", "indirect", "shared", "other_project"])
 def test_legacy_consumer_only_vetoes_rewrites_in_its_direct_imports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_import: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
     contracts = Path("contracts")
     library = contracts / "library"
-    legacy = contracts / "legacy"
+    legacy = contracts / ("old" if legacy_import == "other_project" else "legacy")
     library.mkdir(parents=True)
     legacy.mkdir()
     entry = contracts / "Main.vy"
@@ -723,9 +723,17 @@ def test_legacy_consumer_only_vetoes_rewrites_in_its_direct_imports(
     side = library / "Side.vyi"
     side.write_text("@view\n@external\ndef value() -> uint256:\n    ...\n")
     old = legacy / "Old.vy"
+    inputs = [entry, importer, side, old]
     imports = ""
     if legacy_import == "shared":
         imports = "from library import legacy\n"
+    elif legacy_import == "other_project":
+        imports = "import Other as Other\n"
+        (contracts / "Other.vy").write_text("counter: uint256\n")
+        peer = Path("legacy/Peer.vy")
+        peer.parent.mkdir()
+        peer.write_text("# pragma version 0.4.3\ncounter: uint256\n")
+        inputs.append(peer)
     elif legacy_import != "none":
         imports = "from library import Other\n"
         other_imports = "from . import legacy\n" if legacy_import == "indirect" else ""
@@ -735,7 +743,7 @@ def test_legacy_consumer_only_vetoes_rewrites_in_its_direct_imports(
     old.write_text(f"# @version 0.3.7\n{imports}\ncounter: uint256\n")
     report = Path("report.json")
     assert main([
-        str(entry), str(importer), str(side), str(old), "--write", "--format", "none",
+        *map(str, inputs), "--write", "--format", "none",
         "--compiler-search-paths", str(contracts), "--target-version", "0.5.0b1",
         "--report-json", str(report),
     ]) == 0
@@ -791,7 +799,7 @@ def test_import_rewrite_preserves_the_compilers_requested_file_kind(
     assert direct.returncode == 0, direct.stderr
 
 
-@pytest.mark.parametrize("case", ["shadowed", "mixed", "lone_cr"])
+@pytest.mark.parametrize("case", ["shadowed", "later_root", "mixed", "lone_cr"])
 def test_nested_interface_import_rewrite_uses_original_compiler_binding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling_interfaces: Path, case: str
 ) -> None:
@@ -802,16 +810,20 @@ def test_nested_interface_import_rewrite_uses_original_compiler_binding(
     newline = "\r" if case == "lone_cr" else "\n"
     interface.write_bytes(source.replace("\n", newline).encode())
     entry = Path("Lens.vy")
-    pragma = "0.4.0" if case == "shadowed" else "~=0.4.0"
+    pragma = "0.4.0" if case in {"shadowed", "later_root"} else "~=0.4.0"
     entry.write_text(f"# pragma version {pragma}\nfrom interfaces import IA\n")
     inputs = [str(entry), str(sibling_interfaces)]
     options = ["--write", "--format", "none", "--target-version", "0.5.0b1"]
-    if case == "shadowed":
+    if case in {"shadowed", "later_root"}:
         vendors = Path("vendor")
         vendors.mkdir()
-        shadow = vendors / "IB.vy"
-        shadow.write_text("OTHER: constant(uint256) = 2\n")
-        options += ["--compiler-search-paths", str(vendors)]
+        if case == "later_root":
+            (vendors / "IB.vyi").write_text("@view\n@external\ndef price() -> uint256:\n    ...\n")
+            roots = (tmp_path, sibling_interfaces, vendors)
+        else:
+            (vendors / "IB.vy").write_text("OTHER: constant(uint256) = 2\n")
+            roots = (vendors,)
+        options += ["--compiler-search-paths", *map(str, roots)]
     if case == "mixed":
         modern = Path("modern/Other.vy")
         modern.parent.mkdir()
@@ -821,8 +833,11 @@ def test_nested_interface_import_rewrite_uses_original_compiler_binding(
 
     assert main([*inputs, *options]) == 0
 
-    expected = f"from . {import_line}" if case == "lone_cr" else import_line
+    expected = f"from . {import_line}" if case in {"later_root", "lone_cr"} else import_line
     assert f"{newline}{expected}{newline}".encode() in interface.read_bytes()
+    if case == "later_root":
+        direct = _compile_vyper_050b1(entry, *roots)
+        assert direct.returncode == 0, direct.stderr
 
 
 @pytest.mark.parametrize("alias,rewrite", [("IRole", False), ("IRole", True), ("Role", True)])

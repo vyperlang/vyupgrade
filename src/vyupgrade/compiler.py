@@ -160,8 +160,8 @@ class CompileResult:
 
 @dataclass(frozen=True)
 class SourceImportObservation:
+    compiler_version: str
     sources: frozenset[Path]
-    absolute_roots: frozenset[Path]
     bindings: tuple[ImportBinding, ...]
 
 
@@ -245,14 +245,23 @@ class ImportClosure:
     def staged_sources(self, entry: Path) -> frozenset[Path]:
         return frozenset(_entry_closure(self, self.captured_path(entry) or entry.resolve()).contents)
 
-    def legacy_import_sources(self, entry: Path) -> frozenset[Path]:
+    def legacy_import_sources(
+        self, entry: Path, command: Sequence[str] | None
+    ) -> frozenset[Path]:
         """Bound the direct interface files a pre-0.4 Vyper entry can read."""
         entry = self.captured_path(entry) or entry.resolve()
         imports = import_statements(self.contents[entry].decode("utf-8"))
-        if imports is None:
+        if imports is None or not command:
             return self.staged_sources(entry)
+        cwd = Path.cwd()
         names = _legacy_interface_stems(
-            imports, (entry.parent, self.layouts[entry].parent), self.import_roots
+            imports,
+            (entry.parent, Path(command[-1]).parent),
+            (
+                _legacy_import_root(command, cwd),
+                self.layout_root(entry),
+                *(root for root in self.search_roots if entry.is_relative_to(root)),
+            ),
         )
         if not names:
             return frozenset({entry})
@@ -404,10 +413,7 @@ def _restore_compile_error_paths(
     version = parse_version(result.resolved_compiler)
     if version is not None and version < Version("0.4.0"):
         # Legacy compilers name contracts relative to their import root.
-        command = result.command or []
-        for flag, value in pairwise(command):
-            if flag == "-p":
-                root = working_dir / value
+        root = _legacy_import_root(result.command or (), working_dir)
 
     def replace_location(match: re.Match[str]) -> str:
         staged = Path(os.path.abspath(root / match.group("path")))
@@ -421,6 +427,14 @@ def _restore_compile_error_paths(
         return f"{match.group('prefix')}{display}"
 
     return replace(result, stderr=_COMPILER_ERROR_LOCATION.sub(replace_location, result.stderr))
+
+
+def _legacy_import_root(command: Sequence[str], cwd: Path) -> Path:
+    root = cwd
+    for flag, value in pairwise(command):
+        if flag == "-p":
+            root = cwd / value
+    return Path(os.path.abspath(root))
 
 
 @contextmanager
@@ -555,7 +569,7 @@ def observe_source_imports(
         if Path(binding.importer) in captured and captured.get(Path(binding.target)) == binding.sha256
     )
     return SourceImportObservation(
-        frozenset(captured), frozenset((*roots, Path.cwd().resolve(), entry.parent)), bindings
+        compiler_version=version, sources=frozenset(captured), bindings=bindings
     )
 
 

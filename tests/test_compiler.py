@@ -1510,24 +1510,33 @@ def test_resolve_import_closure_ignores_imports_in_strings(
     [
         ("from library import Other\n", ("library/Other.vy",)),
         ("from . import Missing\n", ("legacy.vy",)),
-        ("x: String[3] = 'ab\n", ("legacy.vy", "library/Other.vy")),
+        ("import Missing as Missing\n", ("legacy.vy", "project.vy", "overlay.vy")),
+        (
+            "x: String[3] = 'ab\n",
+            ("legacy.vy", "library/Other.vy", "project.vy", "overlay.vy", "ignored.vy"),
+        ),
     ],
 )
 def test_legacy_import_scope_tracks_each_request_and_falls_back_on_lexical_error(
     tmp_path: Path, source: str, possible_interfaces: tuple[str, ...]
 ) -> None:
-    entry = tmp_path / "legacy/Old.vy"
-    fallback = tmp_path / "legacy.vy"
-    other = tmp_path / "library/Other.vy"
-    sources = {entry: source, fallback: "", other: ""}
+    project = tmp_path / "project"
+    entry = project / "legacy/Old.vy"
+    all_interfaces = ("legacy.vy", "library/Other.vy", "project.vy", "overlay.vy", "ignored.vy")
+    sources = {entry: source, **{project / path: "" for path in all_interfaces}}
     for path, content in sources.items():
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
 
-    snapshot = resolve_import_closure(sources, (tmp_path,))
+    snapshot = resolve_import_closure(sources, (project,))
+    overlay = tmp_path / "overlay"
+    command = [
+        "vyper", "-p", str(tmp_path / "ignored"), "-p", str(overlay / "nested/.."),
+        str(overlay / "legacy/Old.vy"),
+    ]
 
-    assert snapshot.legacy_import_sources(entry) == {
-        entry, *(tmp_path / path for path in possible_interfaces)
+    assert snapshot.legacy_import_sources(entry, command) == {
+        entry, *(project / path for path in possible_interfaces)
     }
 
 
