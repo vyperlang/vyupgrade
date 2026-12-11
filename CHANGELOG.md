@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Add Python hooks for customizing compiler environment provisioning and
-  wrapping compiler adapter launches.
+- Add Python hooks for provisioning compiler environments from a typed request
+  and wrapping compiler adapter launches.
 
 ## 0.11.0 - 2026-11-18
 

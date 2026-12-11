@@ -1,5 +1,5 @@
 from __future__ import annotations
-from collections.abc import Iterator
+
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 
@@ -10,10 +10,12 @@ from pathlib import Path
 
 import pytest
 
+from vyupgrade import compiler
 from vyupgrade.compiler import (
     ARCHIVE_TARGET_FLOOR,
     CompileResult,
     CompilerAdapterInvocation,
+    CompilerEnvironmentRequest,
     CompilerHooks,
     OverlayLayoutConflictError,
     TargetOverlay,
@@ -526,6 +528,7 @@ dev-dependencies = ["vyper==0.4.1"]
     monkeypatch.setattr("vyupgrade.compiler._PROVISIONED_ENVIRONMENTS", set())
     monkeypatch.setattr("vyupgrade.compiler._PROVISIONING_LOCKS", {})
     calls: list[list[str]] = []
+    requests: list[CompilerEnvironmentRequest] = []
 
     def fake_run(command, **_kwargs):
         calls.append(command)
@@ -538,6 +541,13 @@ dev-dependencies = ["vyper==0.4.1"]
     ) as (prepared, context):
         monkeypatch.setattr("vyupgrade.compiler.subprocess.run", fake_run)
         _provision_environment(prepared, context=context, network_timeout=5.0, cwd=None)
+        _provision_environment(
+            prepared,
+            context=context,
+            network_timeout=5.0,
+            cwd=tmp_path,
+            compiler_hooks=CompilerHooks(provision_environment=requests.append),
+        )
         environment_root = prepared[prepared.index("--project") + 1]
 
     selection = ["--no-default-groups", "--extra", "compile", "--group", "test", "--group", "dev"]
@@ -561,6 +571,12 @@ dev-dependencies = ["vyper==0.4.1"]
             *selection,
         ]
     ]
+    (request,) = requests
+    assert request.project == Path(environment_root)
+    assert request.cwd == tmp_path
+    assert request.no_default_groups
+    assert request.groups == ("test", "dev")
+    assert request.extras == ("compile",)
 
 
 def test_declared_project_environment_uses_existing_lock_without_mutating_project(
@@ -916,9 +932,7 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
     contract = tmp_path / "contract.vy"
     contract.write_text("#pragma version 0.4.3\n")
 
-    def refuse(environment: Path, steps: list[list[str]]) -> Iterator[list[str]]:
-        yield steps[0]
-        assert (environment / "pyvenv.cfg").is_file()
+    def refuse(request: CompilerEnvironmentRequest) -> None:
         raise ProjectEnvironmentError("wheel policy refused the environment")
 
     def unexpected(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
@@ -927,13 +941,55 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
     config = Config(
         paths=(contract,),
         source_python=sys.executable,
-        compiler_hooks=CompilerHooks(provisioning_steps=refuse, run_adapter=unexpected),
+        compiler_hooks=CompilerHooks(provision_environment=refuse, run_adapter=unexpected),
     )
     for _ in range(2):
         result = compile_source_file(contract, config, "0.4.3")
         assert result.failure_origin == "environment"
         assert "wheel policy refused" in (result.stderr or "")
         assert not result.compiler_started
+
+
+def test_provisioning_hook_propagates_unexpected_error_without_caching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = _isolated_contract(tmp_path, monkeypatch)
+    failure = OSError("provisioning infrastructure unavailable")
+
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        raise failure
+
+    config = Config(paths=(contract,), compiler_hooks=CompilerHooks(provision_environment=provision))
+    with pytest.raises(OSError) as exc_info:
+        compile_source_file(contract, config, "0.4.1")
+
+    assert exc_info.value is failure
+    assert not compiler._PROVISIONED_ENVIRONMENTS
+
+
+@pytest.mark.parametrize("lock_acquired_at", [12.0, 15.0])
+def test_provisioning_hook_shares_deadline_with_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lock_acquired_at: float
+) -> None:
+    contract = _isolated_contract(tmp_path, monkeypatch)
+    ticks = iter((10.0, lock_acquired_at, 15.0))
+    monkeypatch.setattr(compiler.time, "monotonic", lambda: next(ticks))
+    budgets: list[float] = []
+
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        budgets.append(request.timeout)
+
+    with pytest.raises(ProjectEnvironmentError, match="timed out"):
+        _provision_environment(
+            _managed_command(contract),
+            context=DependencyContext(mode="isolated"),
+            network_timeout=5.0,
+            cwd=None,
+            compiler_hooks=CompilerHooks(provision_environment=provision),
+        )
+
+    assert budgets == ([3.0] if lock_acquired_at == 12.0 else [])
+    assert not compiler._PROVISIONED_ENVIRONMENTS
 
 
 @pytest.mark.parametrize(

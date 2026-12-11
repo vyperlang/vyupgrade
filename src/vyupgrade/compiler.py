@@ -161,6 +161,23 @@ class CompilerAdapterInvocation:
         )
 
 
+@dataclass(frozen=True)
+class CompilerEnvironmentRequest:
+    """The compiler virtualenv to populate and its remaining provisioning budget."""
+
+    environment: Path
+    project: Path | None
+    python: str | None
+    frozen: bool
+    no_default_groups: bool
+    groups: tuple[str, ...]
+    extras: tuple[str, ...]
+    overlay_requirements: tuple[str, ...]
+    uv: str
+    cwd: Path | None
+    timeout: float
+
+
 @dataclass(frozen=True, eq=False)
 class CompilerHooks:
     """Optional execution hooks for Python callers.
@@ -171,7 +188,7 @@ class CompilerHooks:
     can overlap, so callers must synchronize any state shared across invocations.
     """
 
-    provisioning_steps: Callable[[Path, list[list[str]]], Iterable[Sequence[str]]] | None = None
+    provision_environment: Callable[[CompilerEnvironmentRequest], None] | None = None
     run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None
 
     def _provisioning_namespace(self) -> str:
@@ -2296,61 +2313,91 @@ def _provision_environment(
     if not _is_uv_run_command(command):
         return None
     key = _compiler_environment_key(command, context)
-    provisioning_steps = None
-    if compiler_hooks is not None and compiler_hooks.provisioning_steps is not None:
-        provisioning_steps = compiler_hooks.provisioning_steps
+    provision_environment = None
+    if compiler_hooks is not None and compiler_hooks.provision_environment is not None:
+        provision_environment = compiler_hooks.provision_environment
         key = f"{compiler_hooks._provisioning_namespace()}-{key}"
     environment = _COMPILER_ENVIRONMENT_ROOT / key
     adapter_python = _environment_python(environment)
     lock = _provisioning_lock(key)
+    timeout_error = f"compiler environment provisioning timed out after {network_timeout:g} seconds"
     deadline = time.monotonic() + network_timeout
     if not lock.acquire(timeout=network_timeout):
-        raise ProjectEnvironmentError(
-            f"compiler environment provisioning timed out after {network_timeout:g} seconds"
-        )
+        raise ProjectEnvironmentError(timeout_error)
     try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProjectEnvironmentError(timeout_error)
         if key in _PROVISIONED_ENVIRONMENTS:
             return adapter_python
         environment.parent.mkdir(parents=True, exist_ok=True)
-        variables = _environment_variables(environment)
-        default_steps = _environment_provisioning_commands(command, environment)
-        steps = default_steps if provisioning_steps is None else provisioning_steps(environment, default_steps)
-        for provision_command in steps:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ProjectEnvironmentError(
-                    f"compiler environment provisioning timed out after {network_timeout:g} seconds"
-                )
-            try:
-                process = subprocess.run(
-                    provision_command,
-                    cwd=cwd,
-                    capture_output=True,
-                    text=True,
-                    timeout=remaining,
-                    env=variables,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise ProjectEnvironmentError(
-                    f"compiler environment provisioning timed out after {network_timeout:g} seconds"
-                ) from exc
-            except OSError as exc:
-                raise ProjectEnvironmentError(
-                    f"compiler environment provisioning failed to start: {exc}"
-                ) from exc
-            if process.returncode != 0:
-                detail = process.stderr.strip() or process.stdout.strip() or "uv exited unsuccessfully"
-                raise ProjectEnvironmentError(
-                    f"could not provision compiler environment: {detail}"
-                )
-        if provisioning_steps is not None and time.monotonic() >= deadline:
-            raise ProjectEnvironmentError(
-                f"compiler environment provisioning timed out after {network_timeout:g} seconds"
+        if provision_environment is None:
+            _run_environment_provisioning(
+                command, environment, cwd=cwd, deadline=deadline, timeout_error=timeout_error
             )
+        else:
+            provision_environment(
+                _compiler_environment_request(command, environment, cwd=cwd, timeout=remaining)
+            )
+            if time.monotonic() >= deadline:
+                raise ProjectEnvironmentError(timeout_error)
         _PROVISIONED_ENVIRONMENTS.add(key)
         return adapter_python
     finally:
         lock.release()
+
+
+def _compiler_environment_request(
+    command: list[str], environment: Path, *, cwd: Path | None, timeout: float
+) -> CompilerEnvironmentRequest:
+    options = command[2 : _uv_run_command_index(command)]
+    project = _uv_option_value(options, "--project")
+    return CompilerEnvironmentRequest(
+        environment=environment,
+        project=Path(project) if project is not None else None,
+        python=_uv_option_value(options, "--python"),
+        frozen="--frozen" in options,
+        no_default_groups="--no-default-groups" in options,
+        groups=_uv_option_values(options, "--group"),
+        extras=_uv_option_values(options, "--extra"),
+        overlay_requirements=_uv_option_values(options, "--with"),
+        uv=command[0],
+        cwd=cwd,
+        timeout=timeout,
+    )
+
+
+def _run_environment_provisioning(
+    command: list[str],
+    environment: Path,
+    *,
+    cwd: Path | None,
+    deadline: float,
+    timeout_error: str,
+) -> None:
+    variables = _environment_variables(environment)
+    for provision_command in _environment_provisioning_commands(command, environment):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProjectEnvironmentError(timeout_error)
+        try:
+            process = subprocess.run(
+                provision_command,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=remaining,
+                env=variables,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise ProjectEnvironmentError(timeout_error) from exc
+        except OSError as exc:
+            raise ProjectEnvironmentError(
+                f"compiler environment provisioning failed to start: {exc}"
+            ) from exc
+        if process.returncode != 0:
+            detail = process.stderr.strip() or process.stdout.strip() or "uv exited unsuccessfully"
+            raise ProjectEnvironmentError(f"could not provision compiler environment: {detail}")
 
 
 def _compiler_environment_key(command: list[str], context: DependencyContext) -> str:
@@ -2433,11 +2480,7 @@ def _environment_provisioning_commands(
                 *_uv_dependency_selection(options),
             ]
         )
-    install_arguments = [
-        options[index + 1]
-        for index, option in enumerate(options[:-1])
-        if option == "--with"
-    ]
+    install_arguments = _uv_option_values(options, "--with")
     assert all(
         requirement in {"typed-ast", PKG_RESOURCES_REQUIREMENT}
         or (
@@ -3043,6 +3086,10 @@ def _uv_option_value(command: Sequence[str], option: str) -> str | None:
     except ValueError:
         return None
     return command[index + 1] if index + 1 < len(command) else None
+
+
+def _uv_option_values(command: Sequence[str], option: str) -> tuple[str, ...]:
+    return tuple(value for argument, value in pairwise(command) if argument == option)
 
 
 def _project_data(pyproject: Path) -> dict[str, object]:

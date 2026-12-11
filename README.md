@@ -229,14 +229,21 @@ Pass `compiler_hooks=CompilerHooks(...)` to `vyupgrade.cli.main(argv, ...)` or
 set it on `vyupgrade.models.Config` when calling compiler functions directly.
 Import `CompilerHooks` from `vyupgrade.compiler`. Both hooks are optional.
 
-- `provisioning_steps(environment, default_steps)` receives the environment
-  directory and the default provisioning commands as lists of arguments.
-  Return an iterable of commands to run. A generator can inspect the environment
-  between commands. Commands share the provisioning timeout and run under the
-  environment's provisioning lock. Raise `ProjectEnvironmentError` from
-  `vyupgrade.compiler` to reject provisioning. Environments are cached for the
-  lifetime of the Python process. Reuse the same `CompilerHooks` instance while
-  the provisioning policy stays fixed, and create a new instance when it changes.
+- `provision_environment(request)` receives a frozen `CompilerEnvironmentRequest`
+  from `vyupgrade.compiler`. Populate the virtual environment at
+  `request.environment` and return `None`. The request supplies the effective
+  project directory or mirror (`project`, or `None` for an isolated compile),
+  the Python spec (`python`, or `None` for project interpreter selection),
+  dependency settings (`frozen`, `no_default_groups`, `groups`, `extras`),
+  additional compiler packages (`overlay_requirements`), the `uv` executable
+  and working directory (`cwd`).
+  The callback runs under the environment's provisioning lock. Use `timeout`
+  as the total number of seconds left after waiting for that lock.
+  Raise `ProjectEnvironmentError` from `vyupgrade.compiler` to report a
+  provisioning failure. Other callback exceptions propagate to the caller.
+  Successful environments are cached for the lifetime of the Python process.
+  Reuse the same `CompilerHooks` instance while the provisioning policy stays
+  fixed, and create a new instance when it changes.
 - `run_adapter(invocation)` receives a `CompilerAdapterInvocation` and returns
   a `subprocess.CompletedProcess[str]` with captured output. Use `invocation.run()`
   to launch the adapter, or `invocation.run(argv=wrapped_argv)` to retain its working
