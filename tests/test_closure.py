@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+import tempfile
 
 import pytest
 
@@ -383,6 +384,29 @@ def test_write_closure_archive_reports_overlay_cleanup_error(
 
     assert result.status == "failed"
     assert result.error == "overlay cleanup failed"
+
+
+def test_write_closure_archive_reports_adapter_result_file_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = tmp_path / "contract.vy"
+    sources = {entry: "#pragma version 0.4.3\n"}
+
+    def refuse_result_file(*, prefix: str, suffix: str, delete: bool) -> None:
+        raise PermissionError("cannot create adapter result file")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", refuse_result_file)
+    config = Config(
+        paths=(entry,),
+        target_vyper="vyper",
+        compiler_hooks=compiler.CompilerHooks(
+            provision_environment=lambda _request: pytest.fail("explicit compiler was provisioned")
+        ),
+    )
+    result = write_closure_archive(tmp_path / "out.vyz", entry, sources, config)
+
+    assert result.status == "failed"
+    assert "cannot create adapter result file" in (result.error or "")
 
 
 @pytest.mark.parametrize("destination", ["entry", "dependency-symlink"])

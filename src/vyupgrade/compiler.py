@@ -658,13 +658,25 @@ def _compile_target_interface(
             suppress_warnings=suppress_warnings,
             environment_path=environment_path,
         )
-        return _restore_compile_error_paths(
+        result = _restore_compile_error_paths(
             result, {original_interface: interface_path}, environment_path
         )
     finally:
-        interface_path.unlink(missing_ok=True)
-        if harness_path is not None:
-            harness_path.unlink(missing_ok=True)
+        cleanup_error = _remove_temporary_files(interface_path, harness_path)
+    if cleanup_error is not None:
+        raise cleanup_error
+    return result
+
+
+def _remove_temporary_files(*paths: Path | None) -> OSError | None:
+    first_error = None
+    for path in paths:
+        if path is not None:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                first_error = first_error or exc
+    return first_error
 
 
 def compile_target_archive(
@@ -703,7 +715,6 @@ def compile_target_archive(
         full.extend(["-W", "none"])
     full.append(str(staged.relative_to(overlay.root)))
 
-    cleanup_error: OSError | None = None
     try:
         process = _run_compiler_process(
             full,
@@ -718,10 +729,7 @@ def compile_target_archive(
         )
         result = _publish_target_archive(process, path, staged, overlay, tmp_out, output)
     finally:
-        try:
-            tmp_out.unlink(missing_ok=True)
-        except OSError as exc:
-            cleanup_error = exc
+        cleanup_error = _remove_temporary_files(tmp_out)
     if cleanup_error is not None:
         return _failed_compile_result(replace(process, failure_origin="adapter"), str(cleanup_error))
     return result
@@ -2550,6 +2558,101 @@ def _run_compiler_adapter(
     adapter_python: Path | None,
     run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None,
 ) -> _CompilerProcess:
+    try:
+        with _compiler_adapter_result_path() as result_path:
+            invocation = CompilerAdapterInvocation(
+                interpreter=str(adapter_python or sys.executable),
+                runner=Path(__file__).with_name("compiler_runner.py"),
+                result_path=result_path,
+                arguments=(
+                    f"{compiler_timeout:g}",
+                    "managed" if managed_compiler else "explicit",
+                    coherence_spec or "",
+                    *((SOURCE_VALIDATION_ARGUMENT,) if source_compiler else ()),
+                    *(
+                        ("--source-evidence", ",".join(requested_evidence))
+                        if managed_compiler and requested_evidence
+                        else ()
+                    ),
+                    *_compiler_runner_command(command),
+                ),
+                cwd=cwd,
+                env=_environment_variables(adapter_python.parent.parent)
+                if adapter_python is not None
+                else None,
+                timeout=compiler_timeout + ADAPTER_TIMEOUT_GRACE_SECONDS,
+            )
+            try:
+                process = invocation.run() if run_adapter is None else run_adapter(invocation)
+            except subprocess.TimeoutExpired:
+                payload = _compiler_runner_result(result_path)
+                return _CompilerProcess(
+                    command=command,
+                    context=_context_with_resolved_packages(context, payload),
+                    resolved_compiler=_payload_string(payload, "resolved_compiler"),
+                    compiler_started=payload is not None,
+                    failure_origin="timeout",
+                    error=f"compiler timed out after {compiler_timeout:g} seconds",
+                    compiler_identity=_payload_compiler_identity(payload),
+                    compiler_authority=compiler_authority,
+                    compiler_declarations=compiler_declarations,
+                    completion_status="timed-out",
+                )
+            except OSError as exc:
+                return _CompilerProcess(
+                    command=command,
+                    context=context,
+                    failure_origin="environment" if _is_uv_run_command(command) else "launch",
+                    error=f"compiler environment failed to start: {exc}",
+                    compiler_authority=compiler_authority,
+                    compiler_declarations=compiler_declarations,
+                )
+
+            payload = _compiler_runner_result(result_path)
+            if payload is None or payload.get("state") != "complete":
+                wrapper_error = (process.stderr or "").strip() or (process.stdout or "").strip()
+                signaled = process.returncode < 0
+                return _CompilerProcess(
+                    command=command,
+                    context=_context_with_resolved_packages(context, payload),
+                    compiler_started=payload is not None,
+                    failure_origin=(
+                        "compiler-internal"
+                        if signaled
+                        else "environment"
+                        if payload is None and _is_uv_run_command(command) and process.returncode != 0
+                        else "adapter"
+                    ),
+                    error=wrapper_error or "compiler adapter returned no result",
+                    compiler_identity=_payload_compiler_identity(payload),
+                    compiler_authority=compiler_authority,
+                    compiler_declarations=compiler_declarations,
+                    completion_status="signaled" if signaled else "adapter-failed",
+                    exit_status=ExitStatus(
+                        process.returncode,
+                        -process.returncode if signaled else None,
+                    ),
+                )
+            return _compiler_process_from_payload(
+                command,
+                context,
+                payload,
+                compiler_authority=compiler_authority,
+                compiler_declarations=compiler_declarations,
+            )
+    except OSError as exc:
+        return _CompilerProcess(
+            command=command,
+            context=context,
+            failure_origin="adapter",
+            error=f"could not handle compiler adapter result file: {exc}",
+            compiler_authority=compiler_authority,
+            compiler_declarations=compiler_declarations,
+        )
+
+
+@contextmanager
+def _compiler_adapter_result_path() -> Iterator[Path]:
     result_file = tempfile.NamedTemporaryFile(
         prefix="vyupgrade-compiler-result-",
         suffix=".json",
@@ -2558,90 +2661,10 @@ def _run_compiler_adapter(
     result_path = Path(result_file.name)
     result_file.close()
     result_path.unlink()
-    invocation = CompilerAdapterInvocation(
-        interpreter=str(adapter_python or sys.executable),
-        runner=Path(__file__).with_name("compiler_runner.py"),
-        result_path=result_path,
-        arguments=(
-            f"{compiler_timeout:g}",
-            "managed" if managed_compiler else "explicit",
-            coherence_spec or "",
-            *((SOURCE_VALIDATION_ARGUMENT,) if source_compiler else ()),
-            *(
-                ("--source-evidence", ",".join(requested_evidence))
-                if managed_compiler and requested_evidence
-                else ()
-            ),
-            *_compiler_runner_command(command),
-        ),
-        cwd=cwd,
-        env=_environment_variables(adapter_python.parent.parent)
-        if adapter_python is not None
-        else None,
-        timeout=compiler_timeout + ADAPTER_TIMEOUT_GRACE_SECONDS,
-    )
     try:
-        try:
-            process = invocation.run() if run_adapter is None else run_adapter(invocation)
-        except subprocess.TimeoutExpired:
-            payload = _compiler_runner_result(result_path)
-            return _CompilerProcess(
-                command=command,
-                context=_context_with_resolved_packages(context, payload),
-                resolved_compiler=_payload_string(payload, "resolved_compiler"),
-                compiler_started=payload is not None,
-                failure_origin="timeout",
-                error=f"compiler timed out after {compiler_timeout:g} seconds",
-                compiler_identity=_payload_compiler_identity(payload),
-                compiler_authority=compiler_authority,
-                compiler_declarations=compiler_declarations,
-                completion_status="timed-out",
-            )
-        except OSError as exc:
-            return _CompilerProcess(
-                command=command,
-                context=context,
-                failure_origin="environment" if _is_uv_run_command(command) else "launch",
-                error=f"compiler environment failed to start: {exc}",
-                compiler_authority=compiler_authority,
-                compiler_declarations=compiler_declarations,
-            )
-
-        payload = _compiler_runner_result(result_path)
-        if payload is None or payload.get("state") != "complete":
-            wrapper_error = (process.stderr or "").strip() or (process.stdout or "").strip()
-            signaled = process.returncode < 0
-            return _CompilerProcess(
-                command=command,
-                context=_context_with_resolved_packages(context, payload),
-                compiler_started=payload is not None,
-                failure_origin=(
-                    "compiler-internal"
-                    if signaled
-                    else "environment"
-                    if payload is None and _is_uv_run_command(command) and process.returncode != 0
-                    else "adapter"
-                ),
-                error=wrapper_error or "compiler adapter returned no result",
-                compiler_identity=_payload_compiler_identity(payload),
-                compiler_authority=compiler_authority,
-                compiler_declarations=compiler_declarations,
-                completion_status="signaled" if signaled else "adapter-failed",
-                exit_status=ExitStatus(
-                    process.returncode,
-                    -process.returncode if signaled else None,
-                ),
-            )
-        return _compiler_process_from_payload(
-            command,
-            context,
-            payload,
-            compiler_authority=compiler_authority,
-            compiler_declarations=compiler_declarations,
-        )
+        yield result_path
     finally:
         result_path.unlink(missing_ok=True)
-
 
 
 def _compiler_runner_command(command: list[str]) -> list[str]:

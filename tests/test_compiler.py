@@ -952,15 +952,28 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
         assert not result.compiler_started
 
 
-@pytest.mark.parametrize("suffix", [".vy", ".vyi"])
+@pytest.mark.parametrize(
+    ("suffix", "cleanup_fails"),
+    [(".vy", False), (".vyi", False), (".vyi", True)],
+)
 def test_provisioning_hook_propagates_unexpected_error_without_caching(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, cleanup_fails: bool
 ) -> None:
     contract = _isolated_contract(tmp_path, monkeypatch, suffix=suffix)
     failure = OSError("provisioning infrastructure unavailable")
 
     def provision(request: CompilerEnvironmentRequest) -> None:
         raise failure
+
+    unlink = Path.unlink
+
+    def unlink_interface(path: Path, missing_ok: bool = False) -> None:
+        if path.name.startswith("vyupgrade_interface_") and path.suffix == ".vyi":
+            raise PermissionError("could not remove interface")
+        unlink(path, missing_ok=missing_ok)
+
+    if cleanup_fails:
+        monkeypatch.setattr(Path, "unlink", unlink_interface)
 
     config = Config(paths=(contract,), compiler_hooks=CompilerHooks(provision_environment=provision))
     with pytest.raises(OSError) as exc_info:
@@ -971,6 +984,7 @@ def test_provisioning_hook_propagates_unexpected_error_without_caching(
 
     assert exc_info.value is failure
     assert not compiler._PROVISIONED_ENVIRONMENTS
+    assert not list(tmp_path.glob("vyupgrade_interface_harness_*.vy"))
 
 
 @pytest.mark.parametrize("lock_acquired_at", [12.0, 15.0])
