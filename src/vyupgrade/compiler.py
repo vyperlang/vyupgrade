@@ -2226,11 +2226,9 @@ def _supports_search_paths(command: list[str]) -> bool:
 
 
 def _command_vyper_version(command: list[str]) -> str | None:
-    for index, arg in enumerate(command):
-        if arg == "--with" and index + 1 < len(command):
-            package = command[index + 1]
-            if package.startswith("vyper=="):
-                return package.removeprefix("vyper==")
+    for package in _uv_option_values(command, "--with"):
+        if package.startswith("vyper=="):
+            return package.removeprefix("vyper==")
     return None
 
 
@@ -2274,20 +2272,15 @@ def _run_compiler_process(
                         pin_name="source" if project_compiler else "target",
                         timeout=network_timeout,
                     )
-                except ProjectEnvironmentError as exc:
+                except ProjectEnvironmentError:
                     project = _project_data(pyproject).get("project")
                     constraint = project.get("requires-python") if isinstance(project, dict) else None
-                    return _CompilerProcess(
-                        command=command,
-                        context=DependencyContext(
-                            mode="project",
-                            project_root=str(_owning_uv_workspace(pyproject).parent.resolve()),
-                            python_constraint=constraint if isinstance(constraint, str) else None,
-                        ),
-                        failure_origin="environment",
-                        error=str(exc),
-                        compiler_authority="fixed-target" if not project_compiler else "default",
+                    context = DependencyContext(
+                        mode="project",
+                        project_root=str(_owning_uv_workspace(pyproject).parent.resolve()),
+                        python_constraint=constraint if isinstance(constraint, str) else None,
                     )
+                    raise
             project_declares_vyper = project_compiler and _project_declares_vyper(
                 pyproject,
                 marker_environment,
@@ -2666,17 +2659,18 @@ def _run_compiler_adapter(
             if payload is None or payload.get("state") != "complete":
                 wrapper_error = (process.stderr or "").strip() or (process.stdout or "").strip()
                 signaled = process.returncode < 0
+                failure_origin: FailureOrigin
+                if signaled:
+                    failure_origin = "compiler-internal"
+                elif payload is None and _is_uv_run_command(command) and process.returncode != 0:
+                    failure_origin = "environment"
+                else:
+                    failure_origin = "adapter"
                 return _CompilerProcess(
                     command=command,
                     context=_context_with_resolved_packages(context, payload),
                     compiler_started=payload is not None,
-                    failure_origin=(
-                        "compiler-internal"
-                        if signaled
-                        else "environment"
-                        if payload is None and _is_uv_run_command(command) and process.returncode != 0
-                        else "adapter"
-                    ),
+                    failure_origin=failure_origin,
                     error=wrapper_error or "compiler adapter returned no result",
                     compiler_identity=_payload_compiler_identity(payload),
                     compiler_authority=compiler_authority,
