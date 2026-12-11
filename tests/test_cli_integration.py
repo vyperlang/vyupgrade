@@ -712,10 +712,10 @@ def test_legacy_consumer_only_vetoes_rewrites_in_its_direct_imports(
     legacy.mkdir()
     entry = contracts / "Main.vy"
     entry.write_text(
-        "# pragma version ~=0.4.0\nfrom library import Shared\n"
+        "# pragma version ~=0.4.0\nfrom library import legacy\n"
         "\n@external\ndef value() -> uint256:\n    return 1\n"
     )
-    importer = library / "Shared.vy"
+    importer = library / "legacy.vy"
     importer.write_text(
         "# pragma version 0.4.0\nimport Side\n"
         "\n@external\ndef value() -> uint256:\n    return 1\n"
@@ -725,11 +725,11 @@ def test_legacy_consumer_only_vetoes_rewrites_in_its_direct_imports(
     old = legacy / "Old.vy"
     imports = ""
     if legacy_import == "shared":
-        imports = "from library import Shared\n"
+        imports = "from library import legacy\n"
     elif legacy_import != "none":
-        imports = "from . import Other\n"
-        other_imports = "from library import Shared\n" if legacy_import == "indirect" else ""
-        (legacy / "Other.vy").write_text(
+        imports = "from library import Other\n"
+        other_imports = "from . import legacy\n" if legacy_import == "indirect" else ""
+        (library / "Other.vy").write_text(
             f"{other_imports}\n@external\ndef value() -> uint256:\n    return 1\n"
         )
     old.write_text(f"# @version 0.3.7\n{imports}\ncounter: uint256\n")

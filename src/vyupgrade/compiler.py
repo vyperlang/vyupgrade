@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -53,7 +54,7 @@ from .models import (
     ResolvedCompiler,
     ResolvedPackage,
 )
-from .source import code_mask, import_components
+from .source import code_mask, import_statements
 from .storage_layout import compare_storage_layouts, parse_storage_layout
 from .versions import (
     MigrationContext,
@@ -247,16 +248,14 @@ class ImportClosure:
     def legacy_import_sources(self, entry: Path) -> frozenset[Path]:
         """Bound the direct interface files a pre-0.4 Vyper entry can read."""
         entry = self.captured_path(entry) or entry.resolve()
-        names = import_components(self.contents[entry].decode("utf-8"))
-        if names is None:
+        imports = import_statements(self.contents[entry].decode("utf-8"))
+        if imports is None:
             return self.staged_sources(entry)
+        names = _legacy_interface_stems(
+            imports, (entry.parent, self.layouts[entry].parent), self.import_roots
+        )
         if not names:
             return frozenset({entry})
-
-        # Legacy Vyper also tries the requested path's parent with a .vy suffix.
-        bases = (*entry.parents, *self.layouts[entry].parents, *self.search_roots)
-        names.update(unicodedata.normalize("NFKC", base.stem).casefold() for base in bases)
-        names.add("..")
 
         def matches(path: Path) -> bool:
             return (
@@ -278,6 +277,36 @@ class ImportClosure:
             return path
         member = self._import_candidates.get(path.absolute())
         return member if member is not None and member in self.contents else None
+
+
+def _legacy_interface_stems(
+    imports: Iterable[ast.Import | ast.ImportFrom],
+    entry_dirs: tuple[Path, Path],
+    search_roots: tuple[Path, ...],
+) -> set[str]:
+    names: set[str] = set()
+    for statement in imports:
+        match statement:
+            case ast.ImportFrom(module="vyper.interfaces", level=0):
+                continue
+            case ast.ImportFrom():
+                prefix = f"{statement.module}." if statement.module else ""
+                level = statement.level
+            case ast.Import():
+                prefix = ""
+                level = 0
+        for alias in statement.names:
+            package, _, name = (prefix + alias.name).rpartition(".")
+            names.add(name)
+            # The legacy resolver also tries the requested path's parent.
+            if package:
+                names.add(package.rsplit(".", 1)[-1])
+            elif level > 1:
+                names.add("..")
+            else:
+                bases = entry_dirs if level else (*entry_dirs, *search_roots)
+                names.update(base.stem for base in bases)
+    return {unicodedata.normalize("NFKC", name).casefold() for name in names}
 
 
 @dataclass(frozen=True)

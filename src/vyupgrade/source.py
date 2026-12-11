@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import ast
 import io
 import re
 import tokenize
-import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -75,21 +75,23 @@ def logical_statement_tokens(
             raise
 
 
-def import_components(source: str) -> set[str] | None:
-    """Return possible filename components, or None if imports cannot be scanned."""
-    names: set[str] = set()
+def import_statements(source: str) -> list[ast.Import | ast.ImportFrom] | None:
+    """Parse imports without requiring Python to understand the rest of the source."""
+    imports: list[ast.Import | ast.ImportFrom] = []
     try:
         for tokens in logical_statement_tokens(source, allow_incomplete=False):
+            if any(token.type == tokenize.ERRORTOKEN for token in tokens):
+                return None
             if tokens[0].string not in {"import", "from"}:
                 continue
-            for token in tokens[1:]:
-                if token.type == tokenize.ERRORTOKEN:
-                    return None
-                if token.type == tokenize.NAME and token.string not in {"import", "as"}:
-                    names.add(unicodedata.normalize("NFKC", token.string).casefold())
-    except (IndentationError, tokenize.TokenError):
+            statement = tokenize.untokenize([(token.type, token.string) for token in tokens])
+            for node in ast.parse(statement).body:
+                match node:
+                    case ast.Import() | ast.ImportFrom():
+                        imports.append(node)
+    except (SyntaxError, tokenize.TokenError):
         return None
-    return names
+    return imports
 
 
 def logical_statements(source: str) -> Iterator[tuple[tokenize.TokenInfo, tokenize.TokenInfo]]:

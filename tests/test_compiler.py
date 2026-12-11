@@ -1505,6 +1505,32 @@ def test_resolve_import_closure_ignores_imports_in_strings(
     assert closure.dependencies == (dependency.resolve(),)
 
 
+@pytest.mark.parametrize(
+    "source,possible_interfaces",
+    [
+        ("from library import Other\n", ("library/Other.vy",)),
+        ("from . import Missing\n", ("legacy.vy",)),
+        ("x: String[3] = 'ab\n", ("legacy.vy", "library/Other.vy")),
+    ],
+)
+def test_legacy_import_scope_tracks_each_request_and_falls_back_on_lexical_error(
+    tmp_path: Path, source: str, possible_interfaces: tuple[str, ...]
+) -> None:
+    entry = tmp_path / "legacy/Old.vy"
+    fallback = tmp_path / "legacy.vy"
+    other = tmp_path / "library/Other.vy"
+    sources = {entry: source, fallback: "", other: ""}
+    for path, content in sources.items():
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(content)
+
+    snapshot = resolve_import_closure(sources, (tmp_path,))
+
+    assert snapshot.legacy_import_sources(entry) == {
+        entry, *(tmp_path / path for path in possible_interfaces)
+    }
+
+
 def test_resolve_import_closure_matches_overlay_dependency_copies(tmp_path) -> None:
     _contract, sources, search_paths, _dependencies = _write_import_closure_fixture(tmp_path)
     closure = resolve_import_closure(sources, search_paths)
