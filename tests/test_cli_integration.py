@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import signal
 import shutil
 import subprocess
@@ -877,9 +878,12 @@ def test_mixed_version_consumers_vote_on_the_resolved_sibling(
     assert direct.returncode == 0, direct.stderr
 
 
-@pytest.mark.parametrize("alias,rewrite", [("IRole", False), ("IRole", True), ("Role", True)])
-def test_locked_source_rewrites_dotted_import_in_migrated_dependency(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str, rewrite: bool
+@pytest.mark.parametrize(
+    "alias,mode",
+    [("IRole", "ignored"), ("IRole", "rewrite"), ("Role", "rewrite"), ("IRole", "explicit")],
+)
+def test_dotted_import_in_migrated_dependency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str, mode: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
     deps = Path("deps")
@@ -903,13 +907,35 @@ def test_locked_source_rewrites_dotted_import_in_migrated_dependency(
     )
     subprocess.run([find_uv_bin(), "lock"], check=True, capture_output=True)
 
-    options = [] if rewrite else ["--ignore", "VY132"]
+    options = []
+    if mode == "ignored":
+        options = ["--ignore", "VY132"]
+    elif mode == "explicit":
+        executable = tmp_path / "source-vyper"
+        command = shlex.join(
+            [find_uv_bin(), "tool", "run", "--python", "3.11", "--from", "vyper==0.4.0", "vyper"]
+        )
+        executable.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
+        executable.chmod(0o755)
+        options = ["--source-vyper", str(executable)]
     export = Path("migrated")
+    report = Path("report.json")
     assert main([
         str(entry), "--include-dependencies", "--closure-output", str(export), "--write",
-        "--compiler-search-paths", str(deps), "--format", "none", "--target-version", "0.5.0b1", *options,
+        "--compiler-search-paths", str(deps), "--format", "none", "--target-version", "0.5.0b1",
+        "--report-json", str(report), *options,
     ]) == 0
     assert import_line in importer.read_text()
+
+    files = {Path(file["path"]): file for file in json.loads(report.read_text())["files"]}
+    assert files[entry.resolve()]["validation"]["source_compile"] == "passed"
+    importer_report = files[importer.resolve()]
+    rewrite = mode == "rewrite"
+    assert any(fix["rule"] == "VY132" for fix in importer_report["fixes"]) == rewrite
+    assert any(
+        diagnostic["rule"] == "VYD015" and "interfaces.IRole" in diagnostic["message"]
+        for diagnostic in importer_report["diagnostics"]
+    ) == (not rewrite)
 
     target_project = Path("target")
     shutil.copytree(export / "vendor", target_project / deps / "vendor")

@@ -218,6 +218,13 @@ class ImportClosure:
     def files(self) -> tuple[Path, ...]:
         return self.roots + self.dependencies
 
+    def local_import_paths(self, importer: Path, module: str) -> set[Path]:
+        path = self.captured_path(importer)
+        if path is None:
+            return set()
+        stem = path.parent.joinpath(*module.split("."))
+        return {stem.with_suffix(suffix) for suffix in (".vy", ".vyi")} & self.contents.keys()
+
     def resolve_import(self, consumer: Path, module: str) -> Path | None:
         """Look up a dotted import in the captured consumer's dependencies."""
         consumer = self.captured_path(consumer)

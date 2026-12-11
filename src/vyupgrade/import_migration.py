@@ -14,7 +14,6 @@ from .versions import known_versions_satisfying, parse_version
 
 
 _LEGACY_IMPORT_VERSION = Version("0.4.0")
-_SOURCE_SUFFIXES = (".vy", ".vyi")
 
 
 @dataclass(frozen=True)
@@ -109,8 +108,6 @@ def _local_import_candidates(
         source = snapshot.contents[path].decode("utf-8")
         for statement in plain_imports(source):
             name = statement.module
-            stem = path.parent.joinpath(*name.split("."))
-            local = {stem.with_suffix(suffix) for suffix in _SOURCE_SUFFIXES} & snapshot.contents.keys()
-            if local:
+            if local := snapshot.local_import_paths(path, name):
                 possible.setdefault(path, {})[name] = local
     return possible
