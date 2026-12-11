@@ -121,6 +121,13 @@ class MigrationBatch:
             *(migration.report for migration in self.generated),
         ]
 
+    @property
+    def changed_dependencies(self) -> list[MigrationFile]:
+        return [
+            migration for migration in self.files
+            if migration.request.role == "dependency" and migration.original != migration.rewrite.source
+        ]
+
 
 def bounded_migration_request(
     path: Path,
@@ -483,6 +490,63 @@ def _validate_target_scope(
             )
 
 
+def verify_in_place_targets(
+    batch: MigrationBatch,
+    config: Config,
+    candidate_source: CandidateSource,
+) -> None:
+    """Refuse project candidates that compile differently beside the dependencies kept on disk."""
+    if not batch.changed_dependencies:
+        return
+    assert batch.snapshot is not None
+    config = replace(config, compiler_search_paths=batch.snapshot.search_roots)
+    dependencies = {
+        migration.path for migration in batch.files if migration.request.role == "dependency"
+    }
+    in_place = {
+        path: source
+        for path, source in candidate_sources(batch, candidate_source).items()
+        if path not in dependencies
+    }
+    for files, _generated, sources, scope in _target_scopes(batch, in_place):
+        with target_overlay(
+            sources, config.target_version, config.compiler_search_paths, snapshot=scope
+        ) as overlay:
+            for migration in files:
+                source = sources[migration.path]
+                if migration.target_compile is None or source == migration.original:
+                    continue
+                _check_target_matches(
+                    f"cannot write {migration.path} in place beside its unmigrated dependencies "
+                    "(run without --write to emit only the migrated closure)",
+                    migration.path,
+                    source,
+                    config,
+                    migration.target_compile,
+                    overlay,
+                )
+
+
+def _check_target_matches(
+    refusal: str,
+    path: Path,
+    source: str,
+    config: Config,
+    validated: CompileResult,
+    overlay: TargetOverlay | None,
+) -> CompileResult | None:
+    if validated.status not in {"passed", "degraded"}:
+        return None
+    result = compile_target_source(path, source, config, overlay)
+    if result.status != validated.status:
+        raise OverlayLayoutConflictError(f"{refusal}: {result.stderr or result.status}")
+    if False in compare_validation_artifacts(validated, result).equalities:
+        raise OverlayLayoutConflictError(
+            f"{refusal}: validation artifacts differ from the validated compile"
+        )
+    return result
+
+
 def _check_shared_target(
     path: Path,
     source: str,
@@ -491,22 +555,14 @@ def _check_shared_target(
     shared_overlay: TargetOverlay,
 ) -> None:
     """Verify the same compilation in the actual flat tree being exported."""
-    if isolated.status not in {"passed", "degraded"}:
+    refusal = f"cannot export a shared closure for {path}"
+    shared = _check_target_matches(refusal, path, source, config, isolated, shared_overlay)
+    if shared is None:
         return
-    shared = compile_target_source(path, source, config, shared_overlay)
-    if shared.status != isolated.status:
-        raise OverlayLayoutConflictError(
-            f"cannot export a shared closure for {path}: {shared.stderr or shared.status}"
-        )
     bytecode = (isolated.artifacts or {}).get("bytecode")
     if not isinstance(bytecode, str) or bytecode != (shared.artifacts or {}).get("bytecode"):
         raise OverlayLayoutConflictError(
-            f"cannot export a shared closure for {path}: bytecode differs from the isolated project compile"
-        )
-    compared = compare_validation_artifacts(isolated, shared)
-    if False in compared.equalities:
-        raise OverlayLayoutConflictError(
-            f"cannot export a shared closure for {path}: validation artifacts differ from the isolated project compile"
+            f"{refusal}: bytecode differs from the isolated project compile"
         )
 
 

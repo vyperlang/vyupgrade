@@ -859,7 +859,7 @@ def read_symbol() -> String[{read_bound}]:
     report = tmp_path / "report.json"
 
     code = main([
-        str(consumer), "--write", "--target-version", "0.5.0a3", "--aggressive",
+        str(consumer), "--target-version", "0.5.0a3", "--aggressive",
         "--include-dependencies", "--closure-output", str(destination), "--report-json", str(report),
         "--ignore", "VY125",
     ])
@@ -2812,7 +2812,6 @@ def test_real_compiler_nested_stateless_initializations_upgrade(tmp_path: Path) 
                 "--include-dependencies",
                 "--closure-output",
                 str(output),
-                "--write",
                 "--report-json",
                 str(report),
             ]

@@ -357,7 +357,8 @@ def test_single_project_closure_compiles_with_retained_output_sources(tmp_path, 
 
 
 def test_late_retained_closure_file_blocks_source_writes(tmp_path, monkeypatch, capsys):
-    entry, _helper = _project(tmp_path)
+    entry, helper = _project(tmp_path)
+    helper.write_bytes(helper.read_bytes().replace(b"0.4.2", b"^0.4.2"))
     source = entry.read_bytes()
     output = tmp_path / "output"
     original_validate = engine.validate_migrations

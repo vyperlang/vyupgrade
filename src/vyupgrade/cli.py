@@ -223,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_report.write_output = "formatter failed before the write transaction"
         if run_report.formatter_status != "failed" and validation_decision.write_allowed:
             try:
+                engine.verify_in_place_targets(batch, config, plan.candidate_source)
                 if batch.retained_closure_inputs is not None:
                     assert config.closure_output is not None
                     batch.retained_closure_inputs.verify(config.closure_output)
@@ -482,9 +483,7 @@ def _dependency_requests(
 
 def _dependency_diff_chunks(batch: engine.MigrationBatch) -> list[str]:
     chunks: list[str] = []
-    for migration in batch.files:
-        if migration.request.role != "dependency" or migration.original == migration.rewrite.source:
-            continue
+    for migration in batch.changed_dependencies:
         chunks.extend(
             difflib.unified_diff(
                 migration.original.splitlines(keepends=True),
