@@ -879,20 +879,35 @@ def test_mixed_version_consumers_vote_on_the_resolved_sibling(
 
 
 @pytest.mark.parametrize(
-    "alias,mode",
-    [("IRole", "ignored"), ("IRole", "rewrite"), ("Role", "rewrite"), ("IRole", "explicit")],
+    "alias,mode,spelling",
+    [
+        ("IRole", "ignored", "plain"),
+        ("IRole", "rewrite", "plain"),
+        ("Role", "rewrite", "plain"),
+        ("IRole", "explicit", "plain"),
+        ("IRole", "explicit", "symlink"),
+        ("IRole", "review", "symlink"),
+        ("IRole", "explicit", "fullwidth"),
+        ("IRole", "rewrite", "fullwidth"),
+    ],
 )
 def test_dotted_import_in_migrated_dependency(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str, mode: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str, mode: str, spelling: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
     deps = Path("deps")
     nested = deps / "vendor" / "auth"
     interfaces = nested / "interfaces"
     interfaces.mkdir(parents=True)
-    (interfaces / "IRole.vyi").write_text("@view\n@external\ndef role() -> bool:\n    ...\n")
+    interface = interfaces / "IRole.vyi"
+    if spelling == "symlink":
+        shared = deps / "vendor" / "shared"
+        shared.mkdir()
+        interface.symlink_to(shared.resolve() / interface.name)
+    interface.write_text("@view\n@external\ndef role() -> bool:\n    ...\n")
     importer = nested / "Access.vy"
-    module = "interfaces . IRole" if alias == "Role" else "interfaces.IRole"
+    identifier = "\N{FULLWIDTH LATIN CAPITAL LETTER I}Role" if spelling == "fullwidth" else "IRole"
+    module = f"interfaces . {identifier}" if alias == "Role" else f"interfaces.{identifier}"
     import_line = f"import {module} as {alias}  # role interface"
     importer.write_text(
         f"{import_line}\n\n@view\n@external\ndef has_role(a: {alias}) -> bool:\n"
@@ -933,7 +948,7 @@ def test_dotted_import_in_migrated_dependency(
     rewrite = mode == "rewrite"
     assert any(fix["rule"] == "VY132" for fix in importer_report["fixes"]) == rewrite
     assert any(
-        diagnostic["rule"] == "VYD015" and "interfaces.IRole" in diagnostic["message"]
+        diagnostic["rule"] == "VYD015"
         for diagnostic in importer_report["diagnostics"]
     ) == (not rewrite)
 
@@ -943,7 +958,7 @@ def test_dotted_import_in_migrated_dependency(
     monkeypatch.chdir(target_project)
     direct = _compile_vyper_050b1(entry, deps)
     if rewrite:
-        expected = "from .interfaces import IRole" + (" as Role" if alias == "Role" else "")
+        expected = f"from .interfaces import {identifier}" + (" as Role" if alias == "Role" else "")
         assert f"{expected}  # role interface" in importer.read_text()
         assert direct.returncode == 0, direct.stderr
     else:

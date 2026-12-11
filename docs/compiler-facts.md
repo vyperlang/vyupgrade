@@ -117,8 +117,10 @@ The full staged file set is used when the entry cannot be lexed, its imports
 cannot be parsed, its legacy compile command is unavailable, or a compiler
 with an unknown or newer version cannot confirm its imports.
 `VYD015` asks for review when an import may need the rewrite and its binding
-remains unconfirmed. Without an observation, a dotted import in a nested file
-gets the diagnostic if its importer-relative `.vy` or `.vyi` is in the snapshot.
+remains unconfirmed. A dotted import in a nested file gets the diagnostic if
+its file-relative `.vy` or `.vyi` spelling is captured, including a symlink.
+Import lookup uses the compiler's normalized identifier names. Rewrites
+retain the original identifier spelling.
 
 ## Applying a fact after the source changes
 

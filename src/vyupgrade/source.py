@@ -12,9 +12,9 @@ from functools import lru_cache
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LONE_CR = re.compile(r"\r(?!\n)")
 _PLAIN_IMPORT = re.compile(
-    rf"(?P<indent>[ \t]*)import[ \t]+"
-    rf"(?P<module>{IDENT_RE.pattern}(?:[ \t]*\.[ \t]*{IDENT_RE.pattern})*)"
-    rf"(?P<alias>[ \t]+as[ \t]+(?P<alias_name>{IDENT_RE.pattern}))?",
+    r"(?P<indent>[ \t]*)import[ \t]+"
+    r"(?P<module>[^\s.,;]+(?:[ \t]*\.[ \t]*[^\s.,;]+)*)"
+    r"(?P<alias>[ \t]+as[ \t]+[^\s.,;]+)?",
 )
 
 
@@ -30,6 +30,7 @@ class PlainImport:
     start: int
     end: int
     module: str
+    spelling: str
     indent: str
     alias: str
     alias_name: str | None
@@ -163,15 +164,24 @@ def plain_imports(source: str) -> Iterator[PlainImport]:
             continue
         start = offsets[line - 1]
         end = start + last.end[1]
-        if match := _PLAIN_IMPORT.fullmatch(source, start, end):
-            yield PlainImport(
-                start=start,
-                end=end,
-                module="".join(match["module"].split()),
-                indent=match["indent"],
-                alias=match["alias"] or "",
-                alias_name=match["alias_name"],
-            )
+        match = _PLAIN_IMPORT.fullmatch(source, start, end)
+        if match is None:
+            continue
+        try:
+            body = ast.parse(source[start + first.start[1]:end]).body
+        except SyntaxError:
+            continue
+        match body:
+            case [ast.Import(names=[name])]:
+                yield PlainImport(
+                    start=start,
+                    end=end,
+                    module=name.name,
+                    spelling="".join(match["module"].split()),
+                    indent=match["indent"],
+                    alias=match["alias"] or "",
+                    alias_name=name.asname,
+                )
 
 
 def line_starts_in_code(source: str, mask: list[bool], offset: int) -> bool:

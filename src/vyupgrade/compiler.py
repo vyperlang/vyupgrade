@@ -219,11 +219,16 @@ class ImportClosure:
         return self.roots + self.dependencies
 
     def local_import_paths(self, importer: Path, module: str) -> set[Path]:
+        """Return the captured file-relative spellings, including symlinks."""
         path = self.captured_path(importer)
         if path is None:
             return set()
         stem = path.parent.joinpath(*module.split("."))
-        return {stem.with_suffix(suffix) for suffix in (".vy", ".vyi")} & self.contents.keys()
+        return {
+            candidate
+            for candidate in (stem.with_suffix(".vy"), stem.with_suffix(".vyi"))
+            if self.captured_path(candidate) is not None
+        }
 
     def resolve_import(self, consumer: Path, module: str) -> Path | None:
         """Look up a dotted import in the captured consumer's dependencies."""
@@ -1167,6 +1172,10 @@ def _validation_import_sources(
     for stripped in _joined_code_lines(code_source):
         if not stripped:
             continue
+        if not stripped.isascii() and (statements := import_statements(stripped)):
+            for statement in statements:
+                imports.extend(_resolve_import_statement(statement, resolve))
+            continue
         import_match = re.match(
             r"import\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)\b",
             stripped,
@@ -1188,6 +1197,20 @@ def _validation_import_sources(
             for name in tuple(_imported_module_names(from_match.group(2))) or (None,):
                 imports.extend(resolve(module, () if name is None else (name,)))
     return tuple(dict.fromkeys(imports))
+
+
+def _resolve_import_statement(
+    statement: ast.Import | ast.ImportFrom,
+    resolve: Callable[[str, tuple[str, ...]], tuple[_ResolvedValidationImport, ...]],
+) -> Iterator[_ResolvedValidationImport]:
+    match statement:
+        case ast.Import():
+            for alias in statement.names:
+                yield from resolve(alias.name, ())
+        case ast.ImportFrom():
+            module = "." * statement.level + (statement.module or "")
+            for alias in statement.names:
+                yield from resolve(module, () if alias.name == "*" else (alias.name,))
 
 
 def _joined_code_lines(code_source: str) -> Iterator[str]:
