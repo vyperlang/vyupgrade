@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -52,7 +53,7 @@ from .models import (
     ResolvedCompiler,
     ResolvedPackage,
 )
-from .source import code_mask
+from .source import code_mask, import_components
 from .storage_layout import compare_storage_layouts, parse_storage_layout
 from .versions import (
     MigrationContext,
@@ -242,6 +243,35 @@ class ImportClosure:
 
     def staged_sources(self, entry: Path) -> frozenset[Path]:
         return frozenset(_entry_closure(self, self.captured_path(entry) or entry.resolve()).contents)
+
+    def legacy_import_sources(self, entry: Path) -> frozenset[Path]:
+        """Bound the direct interface files a pre-0.4 Vyper entry can read."""
+        entry = self.captured_path(entry) or entry.resolve()
+        names = import_components(self.contents[entry].decode("utf-8"))
+        if names is None:
+            return self.staged_sources(entry)
+        if not names:
+            return frozenset({entry})
+
+        # Legacy Vyper also tries the requested path's parent with a .vy suffix.
+        bases = (*entry.parents, *self.layouts[entry].parents, *self.search_roots)
+        names.update(unicodedata.normalize("NFKC", base.stem).casefold() for base in bases)
+        names.add("..")
+
+        def matches(path: Path) -> bool:
+            return (
+                path.suffix.casefold() == ".vy"
+                and unicodedata.normalize("NFKC", path.stem).casefold() in names
+            )
+
+        staged = self.staged_sources(entry)
+        possible = {path for path in staged if matches(path) or matches(self.layouts[path])}
+        possible.update(
+            member
+            for spelling, member in self._import_candidates.items()
+            if member is not None and member in staged and matches(spelling)
+        )
+        return frozenset(possible | {entry})
 
     def captured_path(self, path: Path) -> Path | None:
         if path in self.contents:

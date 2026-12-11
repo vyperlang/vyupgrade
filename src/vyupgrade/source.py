@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import re
 import tokenize
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -54,7 +55,9 @@ def lone_cr_as_lf(source: str) -> str:
     return _LONE_CR.sub("\n", source) if "\r" in source else source
 
 
-def logical_statement_tokens(source: str) -> Iterator[list[tokenize.TokenInfo]]:
+def logical_statement_tokens(
+    source: str, *, allow_incomplete: bool = True
+) -> Iterator[list[tokenize.TokenInfo]]:
     """Yield the code tokens of each complete logical statement."""
     statement = []
     try:
@@ -68,8 +71,25 @@ def logical_statement_tokens(source: str) -> Iterator[list[tokenize.TokenInfo]]:
             }:
                 statement.append(token)
     except (IndentationError, tokenize.TokenError):
-        # Rule-only callers may supply incomplete source.
-        return
+        if not allow_incomplete:
+            raise
+
+
+def import_components(source: str) -> set[str] | None:
+    """Return possible filename components, or None if imports cannot be scanned."""
+    names: set[str] = set()
+    try:
+        for tokens in logical_statement_tokens(source, allow_incomplete=False):
+            if tokens[0].string not in {"import", "from"}:
+                continue
+            for token in tokens[1:]:
+                if token.type == tokenize.ERRORTOKEN:
+                    return None
+                if token.type == tokenize.NAME and token.string not in {"import", "as"}:
+                    names.add(unicodedata.normalize("NFKC", token.string).casefold())
+    except (IndentationError, tokenize.TokenError):
+        return None
+    return names
 
 
 def logical_statements(source: str) -> Iterator[tuple[tokenize.TokenInfo, tokenize.TokenInfo]]:

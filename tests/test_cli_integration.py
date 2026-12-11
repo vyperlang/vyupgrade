@@ -700,6 +700,60 @@ def test_migrated_nested_interface_compiles_from_project_root(
         assert "ModuleNotFound: IB" in direct.stderr
 
 
+@pytest.mark.parametrize("legacy_import", ["none", "unrelated", "indirect", "shared"])
+def test_legacy_consumer_only_vetoes_rewrites_in_its_direct_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_import: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    contracts = Path("contracts")
+    library = contracts / "library"
+    legacy = contracts / "legacy"
+    library.mkdir(parents=True)
+    legacy.mkdir()
+    entry = contracts / "Main.vy"
+    entry.write_text(
+        "# pragma version ~=0.4.0\nfrom library import Shared\n"
+        "\n@external\ndef value() -> uint256:\n    return 1\n"
+    )
+    importer = library / "Shared.vy"
+    importer.write_text(
+        "# pragma version 0.4.0\nimport Side\n"
+        "\n@external\ndef value() -> uint256:\n    return 1\n"
+    )
+    side = library / "Side.vyi"
+    side.write_text("@view\n@external\ndef value() -> uint256:\n    ...\n")
+    old = legacy / "Old.vy"
+    imports = ""
+    if legacy_import == "shared":
+        imports = "from library import Shared\n"
+    elif legacy_import != "none":
+        imports = "from . import Other\n"
+        other_imports = "from library import Shared\n" if legacy_import == "indirect" else ""
+        (legacy / "Other.vy").write_text(
+            f"{other_imports}\n@external\ndef value() -> uint256:\n    return 1\n"
+        )
+    old.write_text(f"# @version 0.3.7\n{imports}\ncounter: uint256\n")
+    report = Path("report.json")
+    assert main([
+        str(entry), str(importer), str(side), str(old), "--write", "--format", "none",
+        "--compiler-search-paths", str(contracts), "--target-version", "0.5.0b1",
+        "--report-json", str(report),
+    ]) == 0
+
+    files = json.loads(report.read_text())["files"]
+    old_result = next(file for file in files if Path(file["path"]) == old.resolve())
+    assert old_result["validation"]["source_compile"] == "passed"
+    assert old_result["validation"]["source_compiler"] == "0.3.7"
+    importer_result = next(file for file in files if Path(file["path"]) == importer.resolve())
+    if legacy_import == "shared":
+        assert "import Side" in importer.read_text().splitlines()
+        assert any(diagnostic["rule"] == "VYD015" for diagnostic in importer_result["diagnostics"])
+    else:
+        assert "from . import Side" in importer.read_text().splitlines()
+        direct = _compile_vyper_050b1(entry, contracts)
+        assert direct.returncode == 0, direct.stderr
+
+
 @pytest.mark.parametrize("layout", ["local-interface", "local-module", "module-link", "modern"])
 def test_import_rewrite_preserves_the_compilers_requested_file_kind(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str

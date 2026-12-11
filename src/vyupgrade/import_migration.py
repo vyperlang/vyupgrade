@@ -65,7 +65,12 @@ def plan_sibling_imports(
             else None
         )
         if observation is None:
-            votes.append(_ConsumerVote(snapshot.staged_sources(consumer.path), {}))
+            sources = (
+                snapshot.legacy_import_sources(consumer.path)
+                if version is not None and version.release < (0, 4)
+                else snapshot.staged_sources(consumer.path)
+            )
+            votes.append(_ConsumerVote(sources, {}))
             continue
         bindings: dict[Path, set[str]] = {}
         for binding in observation.bindings:
