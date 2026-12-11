@@ -527,7 +527,7 @@ def observe_source_imports(
     roots = ((project_root,) if project_root is not None else ()) + snapshot.search_roots
     # Keep the last occurrence of each root to preserve search precedence.
     unique_roots = dict.fromkeys(reversed(roots))
-    search_args = [arg for root in reversed(unique_roots) for arg in ("-p", str(root))]
+    search_args = _search_path_flags(reversed(unique_roots))
     process = _probe_source_imports(path, config, version, search_args, source_text=source_text)
     if legacy_fallback and process.resolved_compiler == version and process.error_type == "ModuleNotFound":
         version = "0.4.0"
@@ -535,8 +535,7 @@ def observe_source_imports(
     if (
         process.returncode != 0
         or process.rewrite_evidence is None
-        or process.compiler_identity is None
-        or process.compiler_identity.version != version
+        or process.resolved_compiler != version
     ):
         return None
 
@@ -2209,7 +2208,11 @@ def _compiler_search_path_args(
     if version is not None and version < Version("0.4.0"):
         # Legacy argparse accepts one import root; repeated -p silently keeps the last.
         paths = paths[:1]
-    return [argument for search_path in dict.fromkeys(paths) for argument in ("-p", str(search_path))]
+    return _search_path_flags(dict.fromkeys(paths))
+
+
+def _search_path_flags(paths: Iterable[Path]) -> list[str]:
+    return [argument for path in paths for argument in ("-p", str(path))]
 
 
 def _unsupported_output_format(stderr: str, formats: tuple[str, ...]) -> str | None:
