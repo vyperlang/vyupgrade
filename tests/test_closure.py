@@ -327,6 +327,27 @@ def test_write_closure_archive_missing_entry_fails(tmp_path: Path) -> None:
     assert not output.exists()
 
 
+def test_write_closure_archive_propagates_provisioning_error(tmp_path: Path) -> None:
+    entry = tmp_path / "contract.vy"
+    source = "#pragma version 0.4.3\n"
+    entry.write_text(source, encoding="utf-8")
+    output = tmp_path / "out.vyz"
+    failure = OSError("provisioning infrastructure unavailable")
+
+    def provision(request: compiler.CompilerEnvironmentRequest) -> None:
+        assert request.cwd is not None
+        assert request.cwd != entry.parent
+        assert (request.cwd / entry.name).read_text(encoding="utf-8") == source
+        raise failure
+
+    config = Config(paths=(entry,), compiler_hooks=compiler.CompilerHooks(provision_environment=provision))
+    with pytest.raises(OSError) as exc_info:
+        write_closure_archive(output, entry, {entry: source}, config)
+
+    assert exc_info.value is failure
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("destination", ["entry", "dependency-symlink"])
 def test_write_closure_archive_rejects_source_destinations(
     tmp_path: Path, monkeypatch, destination: str

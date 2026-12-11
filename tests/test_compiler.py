@@ -693,8 +693,10 @@ def _managed_command(contract: Path, version: str = "0.4.1") -> list[str]:
     ]
 
 
-def _isolated_contract(tmp_path, monkeypatch) -> Path:
-    contract = tmp_path / "contract.vy"
+def _isolated_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, suffix: str = ".vy"
+) -> Path:
+    contract = tmp_path / f"contract{suffix}"
     contract.write_text("#pragma version 0.4.1\n", encoding="utf-8")
     monkeypatch.setattr("vyupgrade.compiler._nearest_pyproject", lambda _path: None)
     monkeypatch.setattr("vyupgrade.compiler._COMPILER_ENVIRONMENT_ROOT", tmp_path / "environments")
@@ -950,10 +952,11 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
         assert not result.compiler_started
 
 
+@pytest.mark.parametrize("suffix", [".vy", ".vyi"])
 def test_provisioning_hook_propagates_unexpected_error_without_caching(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
 ) -> None:
-    contract = _isolated_contract(tmp_path, monkeypatch)
+    contract = _isolated_contract(tmp_path, monkeypatch, suffix=suffix)
     failure = OSError("provisioning infrastructure unavailable")
 
     def provision(request: CompilerEnvironmentRequest) -> None:
@@ -961,7 +964,10 @@ def test_provisioning_hook_propagates_unexpected_error_without_caching(
 
     config = Config(paths=(contract,), compiler_hooks=CompilerHooks(provision_environment=provision))
     with pytest.raises(OSError) as exc_info:
-        compile_source_file(contract, config, "0.4.1")
+        if suffix == ".vyi":
+            compile_target_source(contract, contract.read_text(encoding="utf-8"), config)
+        else:
+            compile_source_file(contract, config, "0.4.1")
 
     assert exc_info.value is failure
     assert not compiler._PROVISIONED_ENVIRONMENTS

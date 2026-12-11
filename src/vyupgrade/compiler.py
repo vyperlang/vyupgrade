@@ -644,6 +644,12 @@ def _compile_target_interface(
                 f"#pragma version {config.target_version}\n"
                 f"import {interface_path.stem} as InterfaceUnderTest\n"
             )
+        original_interface = environment_path.resolve()
+    except OSError as exc:
+        return CompileResult(
+            "failed", stderr=f"could not create interface validation harness: {exc}"
+        )
+    else:
         result = _run_compile(
             command,
             harness_path,
@@ -653,11 +659,7 @@ def _compile_target_interface(
             environment_path=environment_path,
         )
         return _restore_compile_error_paths(
-            result, {environment_path.resolve(): interface_path}, environment_path
-        )
-    except OSError as exc:
-        return CompileResult(
-            "failed", stderr=f"could not create interface validation harness: {exc}"
+            result, {original_interface: interface_path}, environment_path
         )
     finally:
         interface_path.unlink(missing_ok=True)
@@ -712,28 +714,31 @@ def compile_target_archive(
             compiler_hooks=config.compiler_hooks,
             cwd=overlay.root,
         )
-        if process.compiler_started:
-            process = replace(
-                process,
-                validated_sources=(_content_identity(path, content_path=staged),),
-            )
-        if process.returncode is None:
-            return _failed_compile_result(
-                process,
-                process.error or "compiler process did not return a result",
-            )
-        if process.returncode != 0:
-            failure = _failed_compile_result(
-                process,
-                process.stderr.strip() or process.stdout.strip(),
-            )
-            return _restore_compile_error_paths(failure, overlay.paths, path, cwd=overlay.root)
-        if not tmp_out.is_file():
-            return _failed_compile_result(
-                replace(process, failure_origin="adapter"),
-                "target compiler did not produce archive output",
-            )
-        os.replace(tmp_out, output)
+        try:
+            if process.compiler_started:
+                process = replace(
+                    process,
+                    validated_sources=(_content_identity(path, content_path=staged),),
+                )
+            if process.returncode is None:
+                return _failed_compile_result(
+                    process,
+                    process.error or "compiler process did not return a result",
+                )
+            if process.returncode != 0:
+                failure = _failed_compile_result(
+                    process,
+                    process.stderr.strip() or process.stdout.strip(),
+                )
+                return _restore_compile_error_paths(failure, overlay.paths, path, cwd=overlay.root)
+            if not tmp_out.is_file():
+                return _failed_compile_result(
+                    replace(process, failure_origin="adapter"),
+                    "target compiler did not produce archive output",
+                )
+            os.replace(tmp_out, output)
+        except OSError as exc:
+            return _failed_compile_result(replace(process, failure_origin="adapter"), str(exc))
         return CompileResult(
             "passed",
             artifacts={"archive": str(output)},
