@@ -24,6 +24,7 @@ from ..source import (
     line_number,
     logical_statement_tokens,
     lone_cr_as_lf,
+    plain_imports,
     replace_identifier,
     split_top_level_arg_spans,
     span_is_code,
@@ -1015,25 +1016,40 @@ def _absolute_relative_imports(
     source = rule_context.source
     path = rule_context.path
     config = rule_context.config
-    if path is None or not _nested_under_config_path(path, config):
+    if path is None:
         return source, [], []
+    sibling_imports = rule_context.compiler_facts.sibling_imports
+    observed = sibling_imports.confirmed | sibling_imports.contested
+    nested = _nested_under_config_path(path, config)
+    if not observed and not nested:
+        return source, [], []
+    edits: list[TextEdit] = []
+    fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
-    for match in re.finditer(
-        r"^\s*import\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+[A-Za-z_][A-Za-z0-9_]*)?\s*(?:#.*)?$",
-        source,
-        re.MULTILINE,
-    ):
-        module = match.group(1)
-        if module in {"math"}:
-            continue
-        diagnostics.append(
-            Diagnostic(
-                "VYD015",
-                line_number(source, match.start()),
-                "nested module uses bare import; 0.4.1 disallows implicit relative imports, review as 'from . import ...'",
-            )
-        )
-    return source, [], diagnostics
+    snapshot = config.source_snapshot
+    for statement in plain_imports(source):
+        module = statement.module
+        package, _, name = statement.spelling.rpartition(".")
+        relative_import = f"from .{package} import {name}"
+        line = line_number(source, statement.start)
+        if rule_context.is_enabled("VY132") and module in sibling_imports.confirmed:
+            alias = statement.alias if statement.alias_name != module.rsplit(".", 1)[-1] else ""
+            after = f"{statement.indent}{relative_import}{alias}"
+            edits.append(TextEdit(statement.start, statement.end, after))
+            fixes.append(Fix(
+                "VY132", line, "made a compiler-resolved local import relative",
+                source[statement.start:statement.end], after,
+            ))
+        elif (
+            module in observed
+            or (nested and not package and module != "math")
+            or (nested and package and snapshot is not None and snapshot.local_import_paths(path, module))
+        ):
+            diagnostics.append(Diagnostic(
+                "VYD015", line,
+                f"review import of {module}; use '{relative_import}' if it is file-relative",
+            ))
+    return apply_edits(source, edits), fixes, diagnostics
 
 
 def _implements_tuple(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -1255,7 +1271,7 @@ RULES = (
     Rule(
         "absolute_relative_imports",
         runner=_absolute_relative_imports,
-        changes=(crossing("VYD015", (0, 4, 1)),),
+        changes=(crossing("VY132", (0, 4, 1)), crossing("VYD015", (0, 4, 1))),
     ),
     Rule("implements_tuple", runner=_implements_tuple, changes=(crossing("VY121", "0.5.0a1"),)),
     Rule(

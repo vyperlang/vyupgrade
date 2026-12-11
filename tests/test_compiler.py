@@ -5,6 +5,7 @@ from hashlib import sha256
 import subprocess
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -33,6 +34,7 @@ from vyupgrade.compiler import (
     compile_target_source,
     compile_target_archive,
     materialize_target_overlay,
+    observe_source_imports,
     resolve_import_closure,
     target_overlay,
     unavailable_validation_artifacts,
@@ -80,6 +82,24 @@ def clear_uv_bin_cache():
     _uv_bin.cache_clear()
     yield
     _uv_bin.cache_clear()
+
+
+def test_source_import_probes_receive_captured_pragma_and_live_path(tmp_path: Path) -> None:
+    entry = tmp_path / "Root.vy"
+    source = "# pragma version ~=0.4.0\n"
+    entry.write_text(source)
+    snapshot = resolve_import_closure({entry: source})
+    entry.write_bytes(b"\xff")
+    missing_module = _compiler_process([], returncode=1, error_type="ModuleNotFound")
+
+    with patch("vyupgrade.compiler._run_compiler_process", return_value=missing_module) as run:
+        assert observe_source_imports(
+            entry, Config(paths=(entry,)), snapshot, "0.4.3", legacy_fallback=True,
+        ) is None
+
+    assert [call.args[1] for call in run.call_args_list] == [entry, entry]
+    assert [call.args[0][-1] for call in run.call_args_list] == [str(entry), str(entry)]
+    assert [call.kwargs["source_text"] for call in run.call_args_list] == [source, source]
 
 
 def test_compiler_command_uses_packaged_uv_bin(monkeypatch) -> None:
@@ -1483,6 +1503,41 @@ def test_resolve_import_closure_ignores_imports_in_strings(
     closure = resolve_import_closure({contract: source}, (project,))
 
     assert closure.dependencies == (dependency.resolve(),)
+
+
+@pytest.mark.parametrize(
+    "source,possible_interfaces",
+    [
+        ("from library import Other\n", ("library/Other.vy",)),
+        ("from . import Missing\n", ("legacy.vy",)),
+        ("import Missing as Missing\n", ("legacy.vy", "project.vy", "overlay.vy")),
+        (
+            "x: String[3] = 'ab\n",
+            ("legacy.vy", "library/Other.vy", "project.vy", "overlay.vy", "ignored.vy"),
+        ),
+    ],
+)
+def test_legacy_import_scope_tracks_each_request_and_falls_back_on_lexical_error(
+    tmp_path: Path, source: str, possible_interfaces: tuple[str, ...]
+) -> None:
+    project = tmp_path / "project"
+    entry = project / "legacy/Old.vy"
+    all_interfaces = ("legacy.vy", "library/Other.vy", "project.vy", "overlay.vy", "ignored.vy")
+    sources = {entry: source, **{project / path: "" for path in all_interfaces}}
+    for path, content in sources.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    snapshot = resolve_import_closure(sources, (project,))
+    overlay = tmp_path / "overlay"
+    command = [
+        "vyper", "-p", str(tmp_path / "ignored"), "-p", str(overlay / "nested/.."),
+        str(overlay / "legacy/Old.vy"),
+    ]
+
+    assert snapshot.legacy_import_sources(entry, command) == {
+        entry, *(project / path for path in possible_interfaces)
+    }
 
 
 def test_resolve_import_closure_matches_overlay_dependency_copies(tmp_path) -> None:

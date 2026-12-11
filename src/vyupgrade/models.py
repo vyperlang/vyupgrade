@@ -412,20 +412,35 @@ class Config:
 
 
 @dataclass(frozen=True)
+class SiblingImportBindings:
+    confirmed: frozenset[str] = frozenset()
+    contested: frozenset[str] = frozenset()
+
+
+_NO_SIBLING_IMPORT_BINDINGS = SiblingImportBindings()
+
+
+@dataclass(frozen=True)
 class CompilerFacts:
-    """Optional rewrite evidence from one source compilation."""
+    """Optional compiler evidence for migrating a source file."""
 
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    sibling_imports: SiblingImportBindings = _NO_SIBLING_IMPORT_BINDINGS
 
     @classmethod
-    def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
+    def from_artifacts(
+        cls, artifacts: dict[str, object] | None, *, sibling_imports: SiblingImportBindings | None = None
+    ) -> CompilerFacts:
         def output(name: str) -> dict[str, Any] | None:
             value = artifacts.get(name) if artifacts else None
             return value if isinstance(value, dict) else None
 
-        return cls(output("ast"), output("annotated_ast"), output("external_calls_v1"))
+        return cls(
+            output("ast"), output("annotated_ast"), output("external_calls_v1"),
+            sibling_imports or _NO_SIBLING_IMPORT_BINDINGS,
+        )
 
 
 @dataclass

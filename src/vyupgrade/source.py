@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import io
 import re
 import tokenize
@@ -10,6 +11,11 @@ from functools import lru_cache
 
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LONE_CR = re.compile(r"\r(?!\n)")
+_PLAIN_IMPORT = re.compile(
+    r"(?P<indent>[ \t]*)import[ \t]+"
+    r"(?P<module>[^\s.,;]+(?:[ \t]*\.[ \t]*[^\s.,;]+)*)"
+    r"(?P<alias>[ \t]+as[ \t]+[^\s.,;]+)?",
+)
 
 
 @dataclass(frozen=True)
@@ -17,6 +23,17 @@ class TextEdit:
     start: int
     end: int
     replacement: str
+
+
+@dataclass(frozen=True)
+class PlainImport:
+    start: int
+    end: int
+    module: str
+    spelling: str
+    indent: str
+    alias: str
+    alias_name: str | None
 
 
 def line_number(source: str, offset: int) -> int:
@@ -39,7 +56,9 @@ def lone_cr_as_lf(source: str) -> str:
     return _LONE_CR.sub("\n", source) if "\r" in source else source
 
 
-def logical_statement_tokens(source: str) -> Iterator[list[tokenize.TokenInfo]]:
+def logical_statement_tokens(
+    source: str, *, allow_incomplete: bool = True
+) -> Iterator[list[tokenize.TokenInfo]]:
     """Yield the code tokens of each complete logical statement."""
     statement = []
     try:
@@ -53,8 +72,41 @@ def logical_statement_tokens(source: str) -> Iterator[list[tokenize.TokenInfo]]:
             }:
                 statement.append(token)
     except (IndentationError, tokenize.TokenError):
-        # Rule-only callers may supply incomplete source.
-        return
+        if not allow_incomplete:
+            raise
+
+
+def parse_import_line(source: str) -> list[ast.Import | ast.ImportFrom] | None:
+    """Read normalized import names from isolated source text."""
+    try:
+        body = ast.parse(source).body
+    except SyntaxError:
+        return None
+    imports: list[ast.Import | ast.ImportFrom] = []
+    for node in body:
+        match node:
+            case ast.Import() | ast.ImportFrom():
+                imports.append(node)
+    return imports
+
+
+def import_statements(source: str) -> list[ast.Import | ast.ImportFrom] | None:
+    """Parse imports without requiring Python to understand the rest of the source."""
+    imports: list[ast.Import | ast.ImportFrom] = []
+    try:
+        for tokens in logical_statement_tokens(source, allow_incomplete=False):
+            if any(token.type == tokenize.ERRORTOKEN for token in tokens):
+                return None
+            if tokens[0].string not in {"import", "from"}:
+                continue
+            statement = tokenize.untokenize([(token.type, token.string) for token in tokens])
+            parsed = parse_import_line(statement)
+            if parsed is None:
+                return None
+            imports.extend(parsed)
+    except (SyntaxError, tokenize.TokenError):
+        return None
+    return imports
 
 
 def logical_statements(source: str) -> Iterator[tuple[tokenize.TokenInfo, tokenize.TokenInfo]]:
@@ -115,6 +167,31 @@ def _scan_source(source: str) -> tuple[list[bool], bool]:
 
 def span_is_code(mask: list[bool], start: int, end: int) -> bool:
     return start >= 0 and end <= len(mask) and all(mask[start:end])
+
+
+def plain_imports(source: str) -> Iterator[PlainImport]:
+    """Find single-line standalone imports in the original text."""
+    offsets = line_offsets(source)
+    for first, last in logical_statements(source):
+        line = first.start[0]
+        if first.string != "import" or last.end[0] != line:
+            continue
+        start = offsets[line - 1]
+        end = start + last.end[1]
+        match = _PLAIN_IMPORT.fullmatch(source, start, end)
+        if match is None:
+            continue
+        match parse_import_line(source[start + first.start[1]:end]):
+            case [ast.Import(names=[name])]:
+                yield PlainImport(
+                    start=start,
+                    end=end,
+                    module=name.name,
+                    spelling="".join(match["module"].split()),
+                    indent=match["indent"],
+                    alias=match["alias"] or "",
+                    alias_name=name.asname,
+                )
 
 
 def line_starts_in_code(source: str, mask: list[bool], offset: int) -> bool:

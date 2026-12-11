@@ -240,6 +240,9 @@ diagnostic instead of being applied.
   a variable whose annotation specifies the original type. `VYD022` and
   `VYD023` report incomplete caller evidence or unresolved bounds. Use
   `--aggressive --ignore VY125` to select the existing `VY124` widening instead.
+- For upgrades crossing `0.4.1`, `VY132` makes compiler-confirmed local imports
+  explicit, including dotted paths and imports in migrated dependencies.
+  `VYD015` flags possible local imports that need manual review.
 - For upgrades crossing `0.4.0`, `VY080` preserves the legacy blueprint
   offset, and `VY224` preserves non-ASCII return and revert bytes for
   compiler-confirmed literal contexts. `VYD024` identifies other literals

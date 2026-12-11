@@ -21,6 +21,7 @@ from .compiler import (
     target_overlay,
     unavailable_validation_artifacts,
 )
+from .import_migration import ImportConsumer, plan_sibling_imports
 from .interfaces import split_interfaces_to_vyi
 from .models import (
     CompileAttempt,
@@ -193,6 +194,18 @@ def prepare_migrations(
             ],
             config,
         )
+    sibling_imports = {}
+    if snapshot is not None and any(_rule_enabled(code, None, config) for code in ("VY132", "VYD015")):
+        sibling_imports = plan_sibling_imports(
+            snapshot,
+            config,
+            (
+                ImportConsumer(request.path, version, result)
+                for request, _, version, result in compilations
+                if request.role == "project" and request.path.suffix == ".vy"
+            ),
+            (request.path for request in request_list),
+        )
     files: list[MigrationFile] = []
     for request, attempt, source_version, source_compile in compilations:
         contextual_validation = request.role == "dependency"
@@ -201,7 +214,8 @@ def prepare_migrations(
         )
         file_config = replace(config, source_version=source_version, source_ast=None)
         facts = CompilerFacts.from_artifacts(
-            source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None
+            source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None,
+            sibling_imports=sibling_imports.get(request.path.resolve()),
         )
         interface_wildcards = wildcard_plans.get(request.path.resolve())
         if interface_wildcards is None:

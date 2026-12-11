@@ -14,19 +14,58 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from vyper.compiler.phases import CompilerData
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
+_RELEASE_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
 _MANAGED_WORKER_ARGUMENT = "--managed-compiler-worker"
 SOURCE_VALIDATION_ARGUMENT = "--source-validation"
 INTERFACE_AST_FORMAT = "interface_ast_v1"
+IMPORT_PROBE_FORMAT = "source_imports_v1"
 SOURCE_EVIDENCE_FORMATS = {
     "0.3.10": "external_calls_v1",
     "0.4.3": INTERFACE_AST_FORMAT,
     "0.5.0a3": "annotated_ast",
     "0.5.0b1": "annotated_ast",
 }
+
+
+class _ImportBindingPayload(TypedDict):
+    importer: str
+    name: str
+    request: str
+    target: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class ImportBinding:
+    importer: str
+    name: str
+    request: str
+    target: str
+    sha256: str
+
+
+class ImportInventoryPayload(TypedDict):
+    modules: dict[str, str]
+    imports: list[_ImportBindingPayload]
+
+
+@dataclass(frozen=True)
+class ImportInventory:
+    modules: dict[str, str]
+    imports: tuple[ImportBinding, ...]
+
+    @classmethod
+    def from_payload(cls, payload: ImportInventoryPayload) -> ImportInventory:
+        return cls(payload["modules"], tuple(ImportBinding(**binding) for binding in payload["imports"]))
 
 
 def main() -> None:
@@ -88,12 +127,10 @@ def main() -> None:
 
     if source_validation:
         command = source_validation_command(command, resolved_compiler)
-    capability = SOURCE_EVIDENCE_FORMATS.get(resolved_compiler)
+    evidence_format = _requested_evidence_format(resolved_compiler, requested)
     try:
         process = (
-            _run_managed_compiler(
-                command, float(timeout), capability if capability in requested else None
-            )
+            _run_managed_compiler(command, float(timeout), evidence_format)
             if managed and command and command[0] == "vyper"
             else _run_explicit_compiler(command, float(timeout))
         )
@@ -140,9 +177,17 @@ def main() -> None:
     )
 
 
+def _requested_evidence_format(version: str, requested: list[str]) -> str | None:
+    release = _RELEASE_PATTERN.match(version)
+    if IMPORT_PROBE_FORMAT in requested and release and tuple(map(int, release.groups())) >= (0, 4, 0):
+        return IMPORT_PROBE_FORMAT
+    capability = SOURCE_EVIDENCE_FORMATS.get(version)
+    return capability if capability in requested else None
+
+
 def source_validation_command(command: list[str], resolved_compiler: str | None) -> list[str]:
     """Select source outputs after identifying the compiler that will run."""
-    release = re.match(r"^(\d+)\.(\d+)\.(\d+)", resolved_compiler or "")
+    release = _RELEASE_PATTERN.match(resolved_compiler or "")
     if release is None or tuple(map(int, release.groups())) >= (0, 2, 16):
         return command
     index = command.index("-f", 1) + 1
@@ -319,6 +364,8 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
 
 
 def _collect_source_evidence(data, evidence_format):
+    if evidence_format == IMPORT_PROBE_FORMAT:
+        return asdict(_source_import_inventory(data))
     if evidence_format == "external_calls_v1":
         from vyper.evm.opcodes import anchor_evm_version
 
@@ -340,6 +387,37 @@ def _collect_source_evidence(data, evidence_format):
                 with anchor_settings(data.settings):
                     return build_annotated_ast_dict(data)
     return None
+
+
+def _source_import_inventory(data: CompilerData) -> ImportInventory:
+    from vyper.ast import Import
+
+    imports: list[ImportBinding] = []
+    resolved = getattr(data, "resolved_imports", None)
+    if resolved is None:  # Vyper 0.4.0 resolves imports during semantic analysis.
+        modules = (data.compilation_target, *data.input_bundle._cache._ast_of.values())
+    else:
+        modules = resolved.seen
+    for module in modules:
+        for node in module.get_children(Import):
+            metadata = node._metadata
+            infos = metadata["import_infos"] if "import_infos" in metadata else (metadata["import_info"],)
+            for info in infos:
+                target = info.compiler_input
+                imports.append(ImportBinding(
+                    importer=str(module.resolved_path),
+                    name=info.qualified_module_name,
+                    request=str(target.path),
+                    target=str(target.resolved_path),
+                    sha256=target.sha256sum,
+                ))
+    return ImportInventory(
+        {
+            str(module.resolved_path): hashlib.sha256(module.full_source_code.encode("utf-8")).hexdigest()
+            for module in modules
+        },
+        tuple(imports),
+    )
 
 
 def _external_calls_0310(compiler_data):

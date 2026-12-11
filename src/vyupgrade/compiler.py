@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -29,7 +31,11 @@ from uv import find_uv_bin
 
 from .ast_facts import compiler_source_sha256, iter_nodes
 from .compiler_runner import (
+    IMPORT_PROBE_FORMAT,
     INTERFACE_AST_FORMAT,
+    ImportBinding,
+    ImportInventory,
+    ImportInventoryPayload,
     SOURCE_EVIDENCE_FORMATS,
     SOURCE_VALIDATION_ARGUMENT,
     source_validation_command,
@@ -48,7 +54,7 @@ from .models import (
     ResolvedCompiler,
     ResolvedPackage,
 )
-from .source import code_mask
+from .source import code_mask, import_statements, parse_import_line
 from .storage_layout import compare_storage_layouts, parse_storage_layout
 from .versions import (
     MigrationContext,
@@ -153,6 +159,13 @@ class CompileResult:
 
 
 @dataclass(frozen=True)
+class SourceImportObservation:
+    compiler_version: str
+    sources: frozenset[Path]
+    bindings: tuple[ImportBinding, ...]
+
+
+@dataclass(frozen=True)
 class _CompilerProcess:
     command: list[str]
     context: DependencyContext
@@ -205,6 +218,18 @@ class ImportClosure:
     def files(self) -> tuple[Path, ...]:
         return self.roots + self.dependencies
 
+    def local_import_paths(self, importer: Path, module: str) -> set[Path]:
+        """Return the captured file-relative spellings, including symlinks."""
+        path = self.captured_path(importer)
+        if path is None:
+            return set()
+        stem = path.parent.joinpath(*module.split("."))
+        return {
+            candidate
+            for candidate in (stem.with_suffix(".vy"), stem.with_suffix(".vyi"))
+            if self.captured_path(candidate) is not None
+        }
+
     def resolve_import(self, consumer: Path, module: str) -> Path | None:
         """Look up a dotted import in the captured consumer's dependencies."""
         consumer = self.captured_path(consumer)
@@ -229,11 +254,80 @@ class ImportClosure:
             raise ValueError(f"source is outside the captured import closure: {path}")
         return self._layout_roots[member]
 
+    def staged_sources(self, entry: Path) -> frozenset[Path]:
+        return frozenset(_entry_closure(self, self.captured_path(entry) or entry.resolve()).contents)
+
+    def legacy_import_sources(
+        self, entry: Path, command: Sequence[str] | None
+    ) -> frozenset[Path]:
+        """Bound the direct interface files a pre-0.4 Vyper entry can read."""
+        entry = self.captured_path(entry) or entry.resolve()
+        imports = import_statements(self.contents[entry].decode("utf-8"))
+        if imports is None or not command:
+            return self.staged_sources(entry)
+        cwd = Path.cwd()
+        names = _legacy_interface_stems(
+            imports,
+            (entry.parent, Path(command[-1]).parent),
+            (
+                _legacy_import_root(command, cwd),
+                self.layout_root(entry),
+                *(root for root in self.search_roots if entry.is_relative_to(root)),
+            ),
+        )
+        if not names:
+            return frozenset({entry})
+
+        def matches(path: Path) -> bool:
+            return (
+                path.suffix.casefold() == ".vy"
+                and unicodedata.normalize("NFKC", path.stem).casefold() in names
+            )
+
+        staged = self.staged_sources(entry)
+        possible = {path for path in staged if matches(path) or matches(self.layouts[path])}
+        possible.update(
+            member
+            for spelling, member in self._import_candidates.items()
+            if member is not None and member in staged and matches(spelling)
+        )
+        return frozenset(possible | {entry})
+
     def captured_path(self, path: Path) -> Path | None:
         if path in self.contents:
             return path
         member = self._import_candidates.get(path.absolute())
         return member if member is not None and member in self.contents else None
+
+
+def _legacy_interface_stems(
+    imports: Iterable[ast.Import | ast.ImportFrom],
+    entry_dirs: tuple[Path, Path],
+    search_roots: tuple[Path, ...],
+) -> set[str]:
+    names: set[str] = set()
+    for statement in imports:
+        match statement:
+            case ast.ImportFrom(module="vyper.interfaces", level=0):
+                continue
+            case ast.ImportFrom():
+                prefix = f"{statement.module}." if statement.module else ""
+                level = statement.level
+            case ast.Import():
+                prefix = ""
+                level = 0
+        for alias in statement.names:
+            package, _, name = (prefix + alias.name).rpartition(".")
+            names.add(name)
+            # The legacy resolver also tries the requested path's parent.
+            if package:
+                names.add(package.rsplit(".", 1)[-1])
+            elif level > 1:
+                names.add("..")
+            else:
+                bases = entry_dirs if level else (*entry_dirs, *search_roots)
+                names.update(base.stem for base in bases)
+    return {unicodedata.normalize("NFKC", name).casefold() for name in names}
 
 
 @dataclass(frozen=True)
@@ -331,10 +425,7 @@ def _restore_compile_error_paths(
     version = parse_version(result.resolved_compiler)
     if version is not None and version < Version("0.4.0"):
         # Legacy compilers name contracts relative to their import root.
-        command = result.command or []
-        for flag, value in pairwise(command):
-            if flag == "-p":
-                root = working_dir / value
+        root = _legacy_import_root(result.command or (), working_dir)
 
     def replace_location(match: re.Match[str]) -> str:
         staged = Path(os.path.abspath(root / match.group("path")))
@@ -348,6 +439,14 @@ def _restore_compile_error_paths(
         return f"{match.group('prefix')}{display}"
 
     return replace(result, stderr=_COMPILER_ERROR_LOCATION.sub(replace_location, result.stderr))
+
+
+def _legacy_import_root(command: Sequence[str], cwd: Path) -> Path:
+    root = cwd
+    for flag, value in pairwise(command):
+        if flag == "-p":
+            root = cwd / value
+    return Path(os.path.abspath(root))
 
 
 @contextmanager
@@ -435,6 +534,72 @@ def compile_source_file(path: Path, config: Config, source_version: str | None) 
         if isinstance(evidence, dict):
             result = _with_interface_ast_paths(result, evidence, paths)
         return _restore_compile_error_paths(result, paths, path)
+
+
+def observe_source_imports(
+    path: Path,
+    config: Config,
+    snapshot: ImportClosure,
+    version: str,
+    *,
+    legacy_fallback: bool,
+) -> SourceImportObservation | None:
+    """Collect rewrite evidence with the compiler's ordinary import lookup."""
+    entry = snapshot.captured_path(path)
+    if entry is None:
+        return None
+    source_text = snapshot.contents[entry].decode("utf-8")
+    project_root = _nearest_project_root(path.parent)
+    roots = ((project_root,) if project_root is not None else ()) + snapshot.search_roots
+    # Keep the last occurrence of each root to preserve search precedence.
+    unique_roots = dict.fromkeys(reversed(roots))
+    search_args = _search_path_flags(reversed(unique_roots))
+    process = _probe_source_imports(path, config, version, search_args, source_text=source_text)
+    if legacy_fallback and process.resolved_compiler == version and process.error_type == "ModuleNotFound":
+        version = "0.4.0"
+        process = _probe_source_imports(path, config, version, search_args, source_text=source_text)
+    if (
+        process.returncode != 0
+        or process.rewrite_evidence is None
+        or process.resolved_compiler != version
+    ):
+        return None
+
+    payload = cast(dict[str, ImportInventoryPayload], process.rewrite_evidence)
+    inventory = ImportInventory.from_payload(payload[IMPORT_PROBE_FORMAT])
+    captured = {
+        module: digest for name, digest in inventory.modules.items()
+        if (module := Path(name)) in snapshot.contents
+    }
+    if entry not in captured or entry != path.resolve() or any(
+        compiler_source_sha256(snapshot.contents[module].decode("utf-8")) != digest
+        for module, digest in captured.items()
+    ):
+        return None
+    bindings = tuple(
+        binding for binding in inventory.imports
+        if Path(binding.importer) in captured and captured.get(Path(binding.target)) == binding.sha256
+    )
+    return SourceImportObservation(
+        compiler_version=version, sources=frozenset(captured), bindings=bindings
+    )
+
+
+def _probe_source_imports(
+    path: Path, config: Config, version: str, search_args: list[str], *, source_text: str
+) -> _CompilerProcess:
+    command, _ = _prepare_command(None, version, config.source_python)
+    decimal_args = ("--enable-decimals",) if config.enable_decimals else ()
+    return _run_compiler_process(
+        [*command, "-f", "abi,ast", *search_args, *decimal_args, str(path.absolute())],
+        path,
+        project_compiler=True,
+        compiler_timeout=config.compiler_timeout,
+        network_timeout=config.network_timeout,
+        python_pin=config.source_python,
+        source_text=source_text,
+        requested_evidence=(IMPORT_PROBE_FORMAT,),
+    )
 
 
 def compile_target_source(
@@ -1007,6 +1172,10 @@ def _validation_import_sources(
     for stripped in _joined_code_lines(code_source):
         if not stripped:
             continue
+        if not stripped.isascii() and (statements := parse_import_line(stripped)):
+            for statement in statements:
+                imports.extend(_resolve_import_statement(statement, resolve))
+            continue
         import_match = re.match(
             r"import\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)\b",
             stripped,
@@ -1028,6 +1197,20 @@ def _validation_import_sources(
             for name in tuple(_imported_module_names(from_match.group(2))) or (None,):
                 imports.extend(resolve(module, () if name is None else (name,)))
     return tuple(dict.fromkeys(imports))
+
+
+def _resolve_import_statement(
+    statement: ast.Import | ast.ImportFrom,
+    resolve: Callable[[str, tuple[str, ...]], tuple[_ResolvedValidationImport, ...]],
+) -> Iterator[_ResolvedValidationImport]:
+    match statement:
+        case ast.Import():
+            for alias in statement.names:
+                yield from resolve(alias.name, ())
+        case ast.ImportFrom():
+            module = "." * statement.level + (statement.module or "")
+            for alias in statement.names:
+                yield from resolve(module, () if alias.name == "*" else (alias.name,))
 
 
 def _joined_code_lines(code_source: str) -> Iterator[str]:
@@ -2069,7 +2252,11 @@ def _compiler_search_path_args(
     if version is not None and version < Version("0.4.0"):
         # Legacy argparse accepts one import root; repeated -p silently keeps the last.
         paths = paths[:1]
-    return [argument for search_path in dict.fromkeys(paths) for argument in ("-p", str(search_path))]
+    return _search_path_flags(dict.fromkeys(paths))
+
+
+def _search_path_flags(paths: Iterable[Path]) -> list[str]:
+    return [argument for path in paths for argument in ("-p", str(path))]
 
 
 def _unsupported_output_format(stderr: str, formats: tuple[str, ...]) -> str | None:
