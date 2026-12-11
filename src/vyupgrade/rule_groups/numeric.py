@@ -552,6 +552,22 @@ def _name_is_imported(source: str, name: str) -> bool:
 def _redundant_integer_convert(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
+    all_fixes: list[Fix] = []
+    while True:
+        edits, fixes = _redundant_integer_convert_edits(rule_context)
+        if not edits:
+            return rule_context.source, all_fixes, []
+        selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
+        source = apply_edits(rule_context.source, selected_edits)
+        all_fixes.extend(selected_fixes)
+        if len(selected_edits) == len(edits):
+            return source, all_fixes, []
+        rule_context = rule_context.with_source(source)
+
+
+def _redundant_integer_convert_edits(
+    rule_context: RuleContext,
+) -> tuple[list[TextEdit], list[Fix]]:
     source = rule_context.source
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
@@ -607,12 +623,13 @@ def _redundant_integer_convert(
             continue
         if target != "uint256" or expr.lstrip().startswith("-") or not re.search(r"[-+*/%]", expr):
             continue
+        type_evidence = _resolve_arithmetic_storage(expr, facts)
         if (
-            _integerish_expression(expr, vars_for_line)
-            and not _expression_has_signed_integer(expr, vars_for_line)
-            and not _expression_has_narrow_unsigned_integer(expr, vars_for_line)
+            type_evidence is not None
+            and _integerish_expression(type_evidence, vars_for_line)
+            and not _expression_has_signed_integer(type_evidence, vars_for_line)
+            and not _expression_has_narrow_unsigned_integer(type_evidence, vars_for_line)
             and not _target_semantic_convert(expr, target)
-            and not _expression_has_non_uint256_storage_reference(expr, facts)
         ):
             replacement = f"({expr})"
             edits.append(TextEdit(match.start(), close + 1, replacement))
@@ -625,18 +642,20 @@ def _redundant_integer_convert(
                     replacement,
                 )
             )
-    return apply_edits(source, edits), fixes, []
+    return edits, fixes
 
 
-def _expression_has_non_uint256_storage_reference(expr: str, facts: SourceFacts) -> bool:
-    # The arithmetic heuristic drops `self.`, so a local type can hide the storage type.
-    mask = code_mask(expr)
-    for match in re.finditer(r"\bself\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", expr):
-        if span_is_code(mask, match.start(), match.end()):
-            storage_type = facts.storage_vars.get(match[1])
-            if storage_type is not None and storage_type != "uint256":
-                return True
-    return False
+def _resolve_arithmetic_storage(expr: str, facts: SourceFacts) -> str | None:
+    code = "".join(
+        char if is_code else " " for char, is_code in zip(expr, code_mask(expr), strict=True)
+    )
+    edits: list[TextEdit] = []
+    for match in re.finditer(r"\bself\s*(?:\)\s*)*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", code):
+        storage_type = infer_expr_type(f"self.{match[1]}", {}, facts, preserve_shape=True)
+        if storage_type != "uint256":
+            return None
+        edits.append(TextEdit(match.start(), match.end(), "1"))
+    return apply_edits(expr, edits)
 
 
 def _target_semantic_convert(expr: str, target: str) -> bool:

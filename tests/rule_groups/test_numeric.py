@@ -737,27 +737,32 @@ def f(x: int256) -> uint256:
 
 
 @pytest.mark.parametrize(
-    ("storage_type", "expression"),
+    ("declaration", "parameter_type", "expression", "replacement"),
     [
-        ("int256", "self.value + 2"),
-        ("uint8", "self.value + 2"),
-        ("decimal", "(self.value  # numerator\n        ) / (self.value)"),
+        ("value: int256", "uint256", "self.value + 2", None),
+        ("(value): int256", "uint256", "self.value + 2", None),
+        ("value: uint8", "uint256", "self.value + 2", None),
+        ("value: decimal", "uint256", "(self.value  # numerator\n        ) / (self.value)", None),
+        ("value: uint256", "int256", "self.value + 2", "(self.value + 2)"),
+        ("value: uint256", "int256", "convert(self.value, uint256) + 2", "(self.value + 2)"),
     ],
 )
 def test_redundant_convert_uses_storage_type_under_shadowing(
-    config, storage_type: str, expression: str
+    config, declaration: str, parameter_type: str, expression: str, replacement: str | None
 ) -> None:
+    cast = f"convert({expression}, uint256)"
     source = f"""# @version 0.3.10
-value: {storage_type}
+{declaration}
 
 @external
-def f(value: uint256) -> uint256:
-    return convert({expression}, uint256)
+def f(value: {parameter_type}) -> uint256:
+    return {cast}
 """
 
     result = apply_rules(source, config(select=frozenset({"VY051"})))
 
-    assert result.source == source
+    expected = source if replacement is None else source.replace(cast, replacement)
+    assert result.source == expected
 
 
 def test_redundant_convert_to_same_integer_type(config) -> None:
