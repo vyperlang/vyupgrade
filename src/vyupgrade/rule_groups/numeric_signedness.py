@@ -78,8 +78,8 @@ def _mixed_signed_unsigned_arithmetic(
         rhs_start = offset + rhs_offset
         rhs = code_line[rhs_offset:]
         signed_assignment = re.fullmatch(
-            r"(?P<prefix>\s*)(?:max_value\s*\(\s*(?P<type>int\d+)\s*\)"
-            r"|\(?\s*-\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\)?)(?P<suffix>\s*)",
+            r"(?P<prefix>\s*+)(?:max_value\s*\(\s*(?P<type>int\d+)\s*\)"
+            r"|\(?\s*-\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*+\)?)(?P<suffix>\s*)",
             rhs,
         )
         if signed_assignment is not None and _is_unsigned_integer_type(lhs_type):
@@ -100,7 +100,7 @@ def _mixed_signed_unsigned_arithmetic(
                     kind = "negation"
                 replacement = (
                     f"{signed_assignment.group('prefix')}"
-                    f"convert({value}, {normalize_type(lhs_type or 'uint256')})"
+                    f"convert({value}, {normalize_type(lhs_type)})"
                     f"{signed_assignment.group('suffix')}"
                 )
                 edits.append(TextEdit(rhs_start, rhs_start + len(rhs), replacement))
