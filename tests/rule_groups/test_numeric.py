@@ -736,6 +736,10 @@ def f(x: int256) -> uint256:
     assert "return convert(E18 * E18 // (E18 + 10 * x), uint256)" in result.source
 
 
+FULLWIDTH_COUNTER = "\uff43\uff4f\uff55\uff4e\uff54\uff45\uff52"
+FULLWIDTH_SELF = "\uff53\uff45\uff4c\uff46"
+
+
 @pytest.mark.parametrize(
     ("declaration", "parameter_type", "expression", "replacement"),
     [
@@ -747,6 +751,13 @@ def f(x: int256) -> uint256:
         ("counter: uint256", "int256", "convert(self.counter, uint256) + 2", "(self.counter + 2)"),
         ("counter: uint256", "int256", "convert(self.counter + 2, uint8)", None),
         ("counter: uint256", "int256", "self.counter + 2 > 3", None),
+        ("counter: uint256", "int256", "[-1, 2][self.counter % 2]", None),
+        ("counter: int256", "uint256", f"self.{FULLWIDTH_COUNTER} + 2", None),
+        (f"{FULLWIDTH_COUNTER}: int256", "uint256", f"{FULLWIDTH_SELF}.{FULLWIDTH_COUNTER} + 2", None),
+        (
+            "counter: uint256", "int256",
+            f"self.{FULLWIDTH_COUNTER} + 2", f"(self.{FULLWIDTH_COUNTER} + 2)",
+        ),
         (
             "counter: uint256", "int256", "(self.counter + 2  # self.counter\n        )",
             "((self.counter + 2  # self.counter\n        ))",

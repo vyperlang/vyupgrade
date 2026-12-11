@@ -629,12 +629,8 @@ def _redundant_integer_convert_edits(
             continue
         if target != "uint256" or expr.lstrip().startswith("-") or not re.search(r"[-+*/%]", expr):
             continue
-        type_evidence = _resolve_arithmetic_storage(expr, facts)
         if (
-            type_evidence is not None
-            and _integerish_expression(type_evidence, vars_for_line)
-            and not _expression_has_signed_integer(type_evidence, vars_for_line)
-            and not _expression_has_narrow_unsigned_integer(type_evidence, vars_for_line)
+            _is_uint256_arithmetic(expr, vars_for_line, facts)
             and not _target_semantic_convert(expr, target)
         ):
             replacement = f"({expr}{trailing})"
@@ -651,44 +647,46 @@ def _redundant_integer_convert_edits(
     return edits, fixes
 
 
-def _resolve_arithmetic_storage(expr: str, facts: SourceFacts) -> str | None:
-    if "self" not in expr:
-        return expr
-    code = "".join(
-        char if is_code else " " for char, is_code in zip(expr, code_mask(expr), strict=True)
+def _is_uint256_arithmetic(expr: str, vars_for_line: dict[str, str], facts: SourceFacts) -> bool:
+    if "self" in expr or not expr.isascii():
+        try:
+            operand = ast.parse(f"({expr}\n)", mode="eval").body
+        except (SyntaxError, ValueError, RecursionError):
+            return False
+        if any(type(node) is ast.Name and node.id == "self" for node in ast.walk(operand)):
+            return _has_uint256_result(operand, vars_for_line, facts)
+    return (
+        _integerish_expression(expr, vars_for_line)
+        and not _expression_has_signed_integer(expr, vars_for_line)
+        and not _expression_has_narrow_unsigned_integer(expr, vars_for_line)
     )
-    edits: list[TextEdit] = []
-    for match in re.finditer(r"\bself\s*(?:\)\s*)*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", code):
-        storage_type = infer_expr_type(f"self.{match[1]}", {}, facts, preserve_shape=True)
-        if storage_type != "uint256":
-            return None
-        edits.append(TextEdit(match.start(), match.end(), "1"))
-    if not edits:
-        return expr
-    if not _can_have_uint256_arithmetic_result(expr):
-        return None
-    return apply_edits(code, edits)
 
 
-def _can_have_uint256_arithmetic_result(expr: str) -> bool:
-    try:
-        operand = ast.parse(f"({expr}\n)", mode="eval").body
-    except (SyntaxError, ValueError, RecursionError):
-        return False
-    pending: list[ast.AST] = [operand]
+def _has_uint256_result(
+    operand: ast.expr, vars_for_line: dict[str, str], facts: SourceFacts
+) -> bool:
+    pending = [operand]
     while pending:
         match pending.pop():
-            case ast.Call(func=ast.Name(id="convert"), args=[_, ast.Name(id="uint256")]):
-                continue
-            case (
-                ast.Call(func=ast.Name(id="convert"))
-                | ast.Compare()
-                | ast.BoolOp()
-                | ast.UnaryOp(op=ast.Not())
+            case ast.BinOp(
+                left=left,
+                op=ast.Add() | ast.Sub() | ast.Mult() | ast.Div()
+                | ast.FloorDiv() | ast.Mod() | ast.Pow(),
+                right=right,
             ):
+                pending.extend((left, right))
+            case ast.Attribute(value=ast.Name(id="self"), attr=name):
+                if infer_expr_type(f"self.{name}", {}, facts, preserve_shape=True) != "uint256":
+                    return False
+            case ast.Name(id=name):
+                if infer_expr_type(name, vars_for_line, facts, preserve_shape=True) != "uint256":
+                    return False
+            case ast.Constant(value=value) if type(value) is int:
+                continue
+            case ast.Call(func=ast.Name(id="convert"), args=[_, ast.Name(id="uint256")], keywords=[]):
+                continue
+            case _:
                 return False
-            case node:
-                pending.extend(ast.iter_child_nodes(node))
     return True
 
 
