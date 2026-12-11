@@ -557,8 +557,6 @@ def _redundant_integer_convert(
     all_fixes: list[Fix] = []
     while True:
         edits, fixes = _redundant_integer_convert_edits(rule_context)
-        if not edits:
-            return rule_context.source, all_fixes, []
         selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
         source = apply_edits(rule_context.source, selected_edits)
         all_fixes.extend(selected_fixes)
@@ -654,6 +652,8 @@ def _redundant_integer_convert_edits(
 
 
 def _resolve_arithmetic_storage(expr: str, facts: SourceFacts) -> str | None:
+    if "self" not in expr:
+        return expr
     code = "".join(
         char if is_code else " " for char, is_code in zip(expr, code_mask(expr), strict=True)
     )
