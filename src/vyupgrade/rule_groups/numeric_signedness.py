@@ -77,41 +77,38 @@ def _mixed_signed_unsigned_arithmetic(
             )
         rhs_start = offset + rhs_offset
         rhs = code_line[rhs_offset:]
-        signed_max_assignment = re.fullmatch(
-            r"(?P<prefix>\s*)max_value\s*\(\s*(?P<type>int\d+)\s*\)(?P<suffix>\s*)", rhs
+        signed_assignment = re.fullmatch(
+            r"(?P<prefix>\s*+)(?:max_value\s*\(\s*(?P<type>int\d+)\s*\)"
+            r"|\(?\s*-\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*+\)?)(?P<suffix>\s*)",
+            rhs,
         )
-        if signed_max_assignment is not None and _is_unsigned_integer_type(lhs_type):
-            replacement = (
-                f"{signed_max_assignment.group('prefix')}"
-                f"convert(max_value({signed_max_assignment.group('type')}), "
-                f"{normalize_type(lhs_type or 'uint256')})"
-                f"{signed_max_assignment.group('suffix')}"
-            )
-            edits.append(TextEdit(rhs_start, rhs_start + len(rhs), replacement))
-            fixes.append(
-                Fix(
-                    "VY052",
-                    line_no,
-                    "converted signed max_value assigned to unsigned integer",
-                    rhs,
-                    replacement,
+        if signed_assignment is not None and _is_unsigned_integer_type(lhs_type):
+            signed_type = signed_assignment.group("type")
+            name = signed_assignment.group("name")
+            if signed_type is not None or _is_signed_integer_type(vars_for_line.get(name)):
+                destination = code_line[:rhs_offset].rstrip("=+-*/%&|^<>").strip()
+                if destination.startswith("self.") and _is_signed_integer_type(
+                    infer_expr_type(re.sub(r"\]\s+\[", "][", destination), vars_for_line, facts)
+                ):
+                    offset += len(raw_line)
+                    continue
+                if signed_type is not None:
+                    value = f"max_value({signed_type})"
+                    kind = "max_value"
+                else:
+                    value = f"-{name}"
+                    kind = "negation"
+                replacement = (
+                    f"{signed_assignment.group('prefix')}"
+                    f"convert({value}, {normalize_type(lhs_type)})"
+                    f"{signed_assignment.group('suffix')}"
                 )
-            )
-            offset += len(raw_line)
-            continue
-        negative_assignment = re.fullmatch(
-            r"(?P<prefix>\s*)\(?\s*-\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\)?(?P<suffix>\s*)", rhs
-        )
-        if negative_assignment is not None and _is_unsigned_integer_type(lhs_type):
-            name = negative_assignment.group("name")
-            if _is_signed_integer_type(vars_for_line.get(name)):
-                replacement = f"{negative_assignment.group('prefix')}convert(-{name}, {normalize_type(lhs_type or 'uint256')}){negative_assignment.group('suffix')}"
                 edits.append(TextEdit(rhs_start, rhs_start + len(rhs), replacement))
                 fixes.append(
                     Fix(
                         "VY052",
                         line_no,
-                        "converted signed negation assigned to unsigned integer",
+                        f"converted signed {kind} assigned to unsigned integer",
                         rhs,
                         replacement,
                     )
