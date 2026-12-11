@@ -119,8 +119,9 @@ with an unknown or newer version cannot confirm its imports.
 `VYD015` asks for review when an import may need the rewrite and its binding
 remains unconfirmed. A dotted import in a nested file gets the diagnostic if
 its file-relative `.vy` or `.vyi` spelling is captured, including a symlink.
-Import lookup uses the compiler's normalized identifier names. Rewrites
-retain the original identifier spelling.
+Snapshot capture and rewrite matching parse isolated non-ASCII imports to get
+the compiler's normalized identifier names, including combining characters.
+Rewrites retain the original spelling.
 
 ## Applying a fact after the source changes
 

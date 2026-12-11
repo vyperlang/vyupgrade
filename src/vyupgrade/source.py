@@ -76,6 +76,20 @@ def logical_statement_tokens(
             raise
 
 
+def parse_import_line(source: str) -> list[ast.Import | ast.ImportFrom] | None:
+    """Read normalized import names from isolated source text."""
+    try:
+        body = ast.parse(source).body
+    except SyntaxError:
+        return None
+    imports: list[ast.Import | ast.ImportFrom] = []
+    for node in body:
+        match node:
+            case ast.Import() | ast.ImportFrom():
+                imports.append(node)
+    return imports
+
+
 def import_statements(source: str) -> list[ast.Import | ast.ImportFrom] | None:
     """Parse imports without requiring Python to understand the rest of the source."""
     imports: list[ast.Import | ast.ImportFrom] = []
@@ -86,10 +100,10 @@ def import_statements(source: str) -> list[ast.Import | ast.ImportFrom] | None:
             if tokens[0].string not in {"import", "from"}:
                 continue
             statement = tokenize.untokenize([(token.type, token.string) for token in tokens])
-            for node in ast.parse(statement).body:
-                match node:
-                    case ast.Import() | ast.ImportFrom():
-                        imports.append(node)
+            parsed = parse_import_line(statement)
+            if parsed is None:
+                return None
+            imports.extend(parsed)
     except (SyntaxError, tokenize.TokenError):
         return None
     return imports
@@ -167,11 +181,7 @@ def plain_imports(source: str) -> Iterator[PlainImport]:
         match = _PLAIN_IMPORT.fullmatch(source, start, end)
         if match is None:
             continue
-        try:
-            body = ast.parse(source[start + first.start[1]:end]).body
-        except SyntaxError:
-            continue
-        match body:
+        match parse_import_line(source[start + first.start[1]:end]):
             case [ast.Import(names=[name])]:
                 yield PlainImport(
                     start=start,

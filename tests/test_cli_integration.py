@@ -889,6 +889,8 @@ def test_mixed_version_consumers_vote_on_the_resolved_sibling(
         ("IRole", "review", "symlink"),
         ("IRole", "explicit", "fullwidth"),
         ("IRole", "rewrite", "fullwidth"),
+        ("Role", "explicit", "decomposed"),
+        ("Role", "rewrite", "decomposed"),
     ],
 )
 def test_dotted_import_in_migrated_dependency(
@@ -899,14 +901,19 @@ def test_dotted_import_in_migrated_dependency(
     nested = deps / "vendor" / "auth"
     interfaces = nested / "interfaces"
     interfaces.mkdir(parents=True)
-    interface = interfaces / "IRole.vyi"
+    lookup_name = "Caf\N{LATIN SMALL LETTER E WITH ACUTE}" if spelling == "decomposed" else "IRole"
+    interface = interfaces / f"{lookup_name}.vyi"
     if spelling == "symlink":
         shared = deps / "vendor" / "shared"
         shared.mkdir()
         interface.symlink_to(shared.resolve() / interface.name)
     interface.write_text("@view\n@external\ndef role() -> bool:\n    ...\n")
     importer = nested / "Access.vy"
-    identifier = "\N{FULLWIDTH LATIN CAPITAL LETTER I}Role" if spelling == "fullwidth" else "IRole"
+    identifier = lookup_name
+    if spelling == "fullwidth":
+        identifier = "\N{FULLWIDTH LATIN CAPITAL LETTER I}Role"
+    elif spelling == "decomposed":
+        identifier = "Cafe\N{COMBINING ACUTE ACCENT}"
     module = f"interfaces . {identifier}" if alias == "Role" else f"interfaces.{identifier}"
     import_line = f"import {module} as {alias}  # role interface"
     importer.write_text(
@@ -948,7 +955,7 @@ def test_dotted_import_in_migrated_dependency(
     rewrite = mode == "rewrite"
     assert any(fix["rule"] == "VY132" for fix in importer_report["fixes"]) == rewrite
     assert any(
-        diagnostic["rule"] == "VYD015"
+        diagnostic["rule"] == "VYD015" and f"interfaces.{lookup_name}" in diagnostic["message"]
         for diagnostic in importer_report["diagnostics"]
     ) == (not rewrite)
 
@@ -958,12 +965,14 @@ def test_dotted_import_in_migrated_dependency(
     monkeypatch.chdir(target_project)
     direct = _compile_vyper_050b1(entry, deps)
     if rewrite:
-        expected = f"from .interfaces import {identifier}" + (" as Role" if alias == "Role" else "")
+        expected = f"from .interfaces import {identifier}" + (
+            f" as {alias}" if alias != lookup_name else ""
+        )
         assert f"{expected}  # role interface" in importer.read_text()
         assert direct.returncode == 0, direct.stderr
     else:
         assert direct.returncode != 0
-        assert "ModuleNotFound: interfaces.IRole" in direct.stderr
+        assert f"ModuleNotFound: interfaces.{lookup_name}" in direct.stderr
 
 
 def test_repeated_singleton_natspec_fields_compile_after_rewrite(tmp_path: Path) -> None:

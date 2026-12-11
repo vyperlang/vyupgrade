@@ -54,7 +54,7 @@ from .models import (
     ResolvedCompiler,
     ResolvedPackage,
 )
-from .source import code_mask, import_statements
+from .source import code_mask, import_statements, parse_import_line
 from .storage_layout import compare_storage_layouts, parse_storage_layout
 from .versions import (
     MigrationContext,
@@ -1172,7 +1172,7 @@ def _validation_import_sources(
     for stripped in _joined_code_lines(code_source):
         if not stripped:
             continue
-        if not stripped.isascii() and (statements := import_statements(stripped)):
+        if not stripped.isascii() and (statements := parse_import_line(stripped)):
             for statement in statements:
                 imports.extend(_resolve_import_statement(statement, resolve))
             continue
