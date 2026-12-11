@@ -1086,6 +1086,23 @@ def f(position: int256) -> uint256:
     assert "_pos: uint256 = convert(-position, uint256)" in result.source
 
 
+def test_whole_signed_values_keep_their_storage_destination_type(config) -> None:
+    source = """# @version 0.3.10
+entries: HashMap[int256, int256]
+nested: HashMap[int256, HashMap[int256, int256]]
+total: int256
+
+@external
+def f(entries: uint256[2], nested: uint256[2], total: uint256, previous: int256):
+    self.entries[0] = -previous
+    self.nested [0] [0] = max_value(int256)
+    self.total -= -previous
+"""
+    selected = config(source_version="0.3.10", select=frozenset({"VY052"}))
+
+    assert apply_rules(source, selected).source == source
+
+
 def test_external_call_arg_uses_nearest_loop_type_for_reused_name(config) -> None:
     source = """# @version 0.2.12
 interface Curve:
