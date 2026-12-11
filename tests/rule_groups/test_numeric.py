@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -732,6 +734,30 @@ def f(x: int256) -> uint256:
     result = apply_rules(source, config())
 
     assert "return convert(E18 * E18 // (E18 + 10 * x), uint256)" in result.source
+
+
+@pytest.mark.parametrize(
+    ("storage_type", "expression"),
+    [
+        ("int256", "self.value + 2"),
+        ("uint8", "self.value + 2"),
+        ("decimal", "(self.value  # numerator\n        ) / (self.value)"),
+    ],
+)
+def test_redundant_convert_uses_storage_type_under_shadowing(
+    config, storage_type: str, expression: str
+) -> None:
+    source = f"""# @version 0.3.10
+value: {storage_type}
+
+@external
+def f(value: uint256) -> uint256:
+    return convert({expression}, uint256)
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY051"})))
+
+    assert result.source == source
 
 
 def test_redundant_convert_to_same_integer_type(config) -> None:

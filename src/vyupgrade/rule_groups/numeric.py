@@ -612,6 +612,7 @@ def _redundant_integer_convert(
             and not _expression_has_signed_integer(expr, vars_for_line)
             and not _expression_has_narrow_unsigned_integer(expr, vars_for_line)
             and not _target_semantic_convert(expr, target)
+            and not _expression_has_non_uint256_storage_reference(expr, facts)
         ):
             replacement = f"({expr})"
             edits.append(TextEdit(match.start(), close + 1, replacement))
@@ -625,6 +626,17 @@ def _redundant_integer_convert(
                 )
             )
     return apply_edits(source, edits), fixes, []
+
+
+def _expression_has_non_uint256_storage_reference(expr: str, facts: SourceFacts) -> bool:
+    # The arithmetic heuristic drops `self.`, so a local type can hide the storage type.
+    mask = code_mask(expr)
+    for match in re.finditer(r"\bself\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", expr):
+        if span_is_code(mask, match.start(), match.end()):
+            storage_type = facts.storage_vars.get(match[1])
+            if storage_type is not None and storage_type != "uint256":
+                return True
+    return False
 
 
 def _target_semantic_convert(expr: str, target: str) -> bool:
