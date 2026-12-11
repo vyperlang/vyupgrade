@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import shutil
+import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-import tempfile
 
 import pytest
 
@@ -23,7 +24,7 @@ def _write_closure_fixture(
     project.parent.mkdir(parents=True)
     dependency.parent.mkdir(parents=True)
     (project_root / "pyproject.toml").write_text(
-        '[project]\nname = "closure-project"\n', encoding="utf-8"
+        '[project]\nname = "closure-project"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     project.write_text("# @version 0.3.10\nfrom depkg import util, IUtil\n", encoding="utf-8")
     dependency.write_text("# @version 0.3.10\nVALUE: constant(uint256) = 1\n", encoding="utf-8")
@@ -407,6 +408,62 @@ def test_write_closure_archive_reports_adapter_result_file_error(
 
     assert result.status == "failed"
     assert "cannot create adapter result file" in (result.error or "")
+
+
+def test_write_closure_archive_reports_project_mirror_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources, search_paths, (entry, _, _) = _write_closure_fixture(tmp_path)
+    copyfile = shutil.copyfile
+
+    def refuse_project_copy(
+        source: str | Path, destination: str | Path, *, follow_symlinks: bool = True
+    ) -> str | Path:
+        if any(part.startswith("vyupgrade-project-") for part in Path(destination).parts):
+            raise PermissionError("cannot copy compiler project")
+        return copyfile(source, destination, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(shutil, "copyfile", refuse_project_copy)
+    config = Config(
+        paths=(entry,),
+        compiler_search_paths=search_paths,
+        compiler_hooks=compiler.CompilerHooks(
+            provision_environment=lambda _request: pytest.fail("provisioned after mirror failure")
+        ),
+    )
+    result = write_closure_archive(tmp_path / "out.vyz", entry, sources, config)
+
+    assert result.status == "failed"
+    assert "cannot copy compiler project" in (result.error or "")
+
+
+def test_write_closure_archive_preserves_callback_error_during_mirror_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources, search_paths, (entry, _, _) = _write_closure_fixture(tmp_path)
+    failure = OSError("provisioning infrastructure unavailable")
+
+    class FailingProjectCleanup(tempfile.TemporaryDirectory):
+        def cleanup(self) -> None:
+            super().cleanup()
+            if Path(self.name).name.startswith("vyupgrade-project-"):
+                raise PermissionError("cannot remove compiler project")
+
+    def provision(request: compiler.CompilerEnvironmentRequest) -> None:
+        assert request.project is not None
+        assert request.project.name.startswith("vyupgrade-project-")
+        raise failure
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", FailingProjectCleanup)
+    config = Config(
+        paths=(entry,),
+        compiler_search_paths=search_paths,
+        compiler_hooks=compiler.CompilerHooks(provision_environment=provision),
+    )
+    with pytest.raises(OSError) as exc_info:
+        write_closure_archive(tmp_path / "out.vyz", entry, sources, config)
+
+    assert exc_info.value is failure
 
 
 @pytest.mark.parametrize("destination", ["entry", "dependency-symlink"])

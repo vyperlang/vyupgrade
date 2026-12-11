@@ -199,10 +199,6 @@ def write_closure_archive(
     try:
         assert overlay is not None
         result = compiler.compile_target_archive(entry, sources[entry], config, overlay, resolved)
-    except (compiler.OverlayLayoutConflictError, OSError) as exc:
-        if config.compiler_hooks is not None and config.compiler_hooks.provision_environment is not None:
-            raise
-        return ClosureWriteResult("failed", resolved, (), str(exc))
     finally:
         try:
             staging.close()

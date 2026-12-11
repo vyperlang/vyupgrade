@@ -13,7 +13,7 @@ import time
 import tomllib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field as dataclass_field, replace
 from functools import cache
 from itertools import pairwise
@@ -686,34 +686,37 @@ def compile_target_archive(
     overlay: TargetOverlay,
     output: Path,
 ) -> CompileResult:
-    staged = overlay.paths.get(path.resolve())
-    if staged is None:
-        return CompileResult(
-            "failed", stderr=f"archive entry was not staged in target overlay: {path}"
-        )
+    try:
+        staged = overlay.paths.get(path.resolve())
+        if staged is None:
+            return CompileResult(
+                "failed", stderr=f"archive entry was not staged in target overlay: {path}"
+            )
 
-    command, suppress_warnings = _prepare_command(
-        config.target_vyper, config.target_version, config.target_python
-    )
-    compile_config = _target_compile_config(source, config)
-    compile_config = replace(
-        compile_config,
-        compiler_search_paths=_overlay_search_paths(overlay, compile_config.compiler_search_paths),
-    )
-    tmp_out = output.with_name(f".{output.name}.vyupgrade-{os.getpid()}-{uuid4().hex}")
-    full = [
-        *command,
-        "-f",
-        "archive",
-        "-o",
-        str(tmp_out),
-        *_compiler_search_path_args(command, staged, compile_config, ()),
-    ]
-    if compile_config.enable_decimals:
-        full.append("--enable-decimals")
-    if suppress_warnings:
-        full.extend(["-W", "none"])
-    full.append(str(staged.relative_to(overlay.root)))
+        command, suppress_warnings = _prepare_command(
+            config.target_vyper, config.target_version, config.target_python
+        )
+        compile_config = _target_compile_config(source, config)
+        compile_config = replace(
+            compile_config,
+            compiler_search_paths=_overlay_search_paths(overlay, compile_config.compiler_search_paths),
+        )
+        tmp_out = output.with_name(f".{output.name}.vyupgrade-{os.getpid()}-{uuid4().hex}")
+        full = [
+            *command,
+            "-f",
+            "archive",
+            "-o",
+            str(tmp_out),
+            *_compiler_search_path_args(command, staged, compile_config, ()),
+        ]
+        if compile_config.enable_decimals:
+            full.append("--enable-decimals")
+        if suppress_warnings:
+            full.extend(["-W", "none"])
+        full.append(str(staged.relative_to(overlay.root)))
+    except OSError as exc:
+        return CompileResult("failed", stderr=str(exc))
 
     try:
         process = _run_compiler_process(
@@ -857,17 +860,30 @@ def target_overlay(
     if not resolved_sources:
         yield None
         return
-    with tempfile.TemporaryDirectory(prefix="vyupgrade-target-") as tmp:
+    with _temporary_directory("vyupgrade-target-") as root:
         overlay = materialize_target_overlay(
             resolved_sources,
             target_version,
-            Path(tmp),
+            root,
             search_paths,
             include_dependencies=include_dependencies,
             snapshot=snapshot,
         )
         assert overlay is not None
         yield overlay
+
+
+@contextmanager
+def _temporary_directory(prefix: str) -> Iterator[Path]:
+    directory = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield Path(directory.name)
+    except BaseException:
+        with suppress(OSError):
+            directory.cleanup()
+        raise
+    else:
+        directory.cleanup()
 
 
 def materialize_target_overlay(
@@ -2239,60 +2255,75 @@ def _run_compiler_process(
     source_text: str | None = None,
     requested_evidence: tuple[str, ...] = (),
 ) -> _CompilerProcess:
-    pyproject = _nearest_pyproject(path.parent)
-    marker_environment: Mapping[str, str] | None = None
-    if pyproject is not None:
+    prepared = ExitStack()
+    context = DependencyContext(mode="isolated")
+    try:
         try:
-            marker_environment = _project_marker_environment(
+            pyproject = _nearest_pyproject(path.parent)
+            marker_environment: Mapping[str, str] | None = None
+            if pyproject is not None:
+                context = DependencyContext(mode="project", project_root=str(pyproject.parent))
+                try:
+                    marker_environment = _project_marker_environment(
+                        pyproject,
+                        command,
+                        python_pin=python_pin,
+                        pin_name="source" if project_compiler else "target",
+                        timeout=network_timeout,
+                    )
+                except ProjectEnvironmentError as exc:
+                    project = _project_data(pyproject).get("project")
+                    constraint = project.get("requires-python") if isinstance(project, dict) else None
+                    return _CompilerProcess(
+                        command=command,
+                        context=DependencyContext(
+                            mode="project",
+                            project_root=str(_owning_uv_workspace(pyproject).parent.resolve()),
+                            python_constraint=constraint if isinstance(constraint, str) else None,
+                        ),
+                        failure_origin="environment",
+                        error=str(exc),
+                        compiler_authority="fixed-target" if not project_compiler else "default",
+                    )
+            project_declares_vyper = project_compiler and _project_declares_vyper(
                 pyproject,
-                command,
-                python_pin=python_pin,
-                pin_name="source" if project_compiler else "target",
-                timeout=network_timeout,
+                marker_environment,
             )
-        except ProjectEnvironmentError as exc:
-            project = _project_data(pyproject).get("project")
-            constraint = project.get("requires-python") if isinstance(project, dict) else None
+            source_spec = infer_pragma(
+                source_text if source_text is not None else path.read_text(encoding="utf-8")
+            )
+            declarations = _compiler_declarations(
+                command,
+                path,
+                project_compiler=project_compiler,
+                marker_environment=marker_environment,
+                source_spec=source_spec,
+            )
+            coherence = _compiler_coherence(source_spec) if project_declares_vyper else ""
+            full, context = prepared.enter_context(_declared_project_environment(
+                command,
+                path,
+                project_compiler=project_compiler,
+                marker_environment=marker_environment,
+                python_pin=python_pin,
+                network_timeout=network_timeout,
+            ))
+            authority = _compiler_authority(
+                command,
+                path,
+                project_compiler=project_compiler,
+                locked=context.lockfile is not None,
+                marker_environment=marker_environment,
+                source_spec=source_spec,
+            )
+        except (OSError, ProjectEnvironmentError) as exc:
             return _CompilerProcess(
                 command=command,
-                context=DependencyContext(
-                    mode="project",
-                    project_root=str(_owning_uv_workspace(pyproject).parent.resolve()),
-                    python_constraint=constraint if isinstance(constraint, str) else None,
-                ),
+                context=context,
                 failure_origin="environment",
                 error=str(exc),
-                compiler_authority="fixed-target" if not project_compiler else "default",
+                compiler_authority="default" if project_compiler else "fixed-target",
             )
-    project_declares_vyper = project_compiler and _project_declares_vyper(
-        pyproject,
-        marker_environment,
-    )
-    source_spec = infer_pragma(source_text if source_text is not None else path.read_text(encoding="utf-8"))
-    declarations = _compiler_declarations(
-        command,
-        path,
-        project_compiler=project_compiler,
-        marker_environment=marker_environment,
-        source_spec=source_spec,
-    )
-    coherence = _compiler_coherence(source_spec) if project_declares_vyper else ""
-    with _declared_project_environment(
-        command,
-        path,
-        project_compiler=project_compiler,
-        marker_environment=marker_environment,
-        python_pin=python_pin,
-        network_timeout=network_timeout,
-    ) as (full, context):
-        authority = _compiler_authority(
-            command,
-            path,
-            project_compiler=project_compiler,
-            locked=context.lockfile is not None,
-            marker_environment=marker_environment,
-            source_spec=source_spec,
-        )
         try:
             adapter_python = _provision_environment(
                 full,
@@ -2317,7 +2348,7 @@ def _run_compiler_process(
                 or runner_command[:2] == ["python", str(Path(__file__).with_name("legacy_vyper.py"))]
             )
         )
-        return _run_compiler_adapter(
+        result = _run_compiler_adapter(
             full,
             context,
             managed_compiler=managed_compiler,
@@ -2331,6 +2362,23 @@ def _run_compiler_process(
             cwd=cwd,
             run_adapter=compiler_hooks.run_adapter if compiler_hooks is not None else None,
         )
+    finally:
+        try:
+            prepared.close()
+        except OSError as exc:
+            cleanup_error = exc
+        else:
+            cleanup_error = None
+    if cleanup_error is not None:
+        return _CompilerProcess(
+            command=full,
+            context=context,
+            failure_origin="environment",
+            error=str(cleanup_error),
+            compiler_authority=authority,
+            compiler_declarations=declarations,
+        )
+    return result
 
 
 def _provision_environment(
@@ -2362,7 +2410,10 @@ def _provision_environment(
             raise ProjectEnvironmentError(timeout_error)
         if key in _PROVISIONED_ENVIRONMENTS:
             return adapter_python
-        environment.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            environment.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ProjectEnvironmentError(f"could not create compiler environment directory: {exc}") from exc
         if provision_environment is None:
             _run_environment_provisioning(
                 command, environment, cwd=cwd, deadline=deadline, timeout_error=timeout_error
@@ -3040,10 +3091,10 @@ def _declared_project_environment(
         )
         return
 
-    with tempfile.TemporaryDirectory(prefix="vyupgrade-project-") as raw_directory:
+    with _temporary_directory("vyupgrade-project-") as directory:
         temporary_root = _mirror_declared_project(
             root,
-            Path(raw_directory),
+            directory,
             _declared_relative_source_paths(workspace_manifest, root_data),
         )
         temporary_project = temporary_root / selected_root.relative_to(root)
