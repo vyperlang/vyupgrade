@@ -585,10 +585,10 @@ def compile_target_source(
             suffix=".vy",
             delete=False,
         )
-    with tmp:
-        tmp.write(source)
-        tmp_path = Path(tmp.name)
+    tmp_path = Path(tmp.name)
     try:
+        with tmp:
+            tmp.write(source)
         result = _run_compile(
             command,
             tmp_path,
@@ -597,9 +597,12 @@ def compile_target_source(
             suppress_warnings=suppress_warnings,
             environment_path=path,
         )
-        return _restore_compile_error_paths(result, {path.resolve(): tmp_path}, path)
+        result = _restore_compile_error_paths(result, {path.resolve(): tmp_path}, path)
     finally:
-        tmp_path.unlink(missing_ok=True)
+        cleanup_error = _remove_temporary_files(tmp_path)
+    if cleanup_error is not None:
+        raise cleanup_error
+    return result
 
 
 def _compile_target_interface(
@@ -2715,7 +2718,9 @@ def _compiler_adapter_result_path() -> Iterator[Path]:
     try:
         yield result_path
     finally:
-        result_path.unlink(missing_ok=True)
+        cleanup_error = _remove_temporary_files(result_path)
+    if cleanup_error is not None:
+        raise cleanup_error
 
 
 def _compiler_runner_command(command: list[str]) -> list[str]:

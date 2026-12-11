@@ -953,11 +953,15 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("suffix", "cleanup_fails"),
-    [(".vy", False), (".vyi", False), (".vyi", True)],
+    ("suffix", "validate_target", "cleanup_fails"),
+    [(".vy", False, False), (".vy", True, True), (".vyi", True, False), (".vyi", True, True)],
 )
 def test_provisioning_hook_propagates_unexpected_error_without_caching(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str, cleanup_fails: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suffix: str,
+    validate_target: bool,
+    cleanup_fails: bool,
 ) -> None:
     contract = _isolated_contract(tmp_path, monkeypatch, suffix=suffix)
     failure = OSError("provisioning infrastructure unavailable")
@@ -967,17 +971,18 @@ def test_provisioning_hook_propagates_unexpected_error_without_caching(
 
     unlink = Path.unlink
 
-    def unlink_interface(path: Path, missing_ok: bool = False) -> None:
-        if path.name.startswith("vyupgrade_interface_") and path.suffix == ".vyi":
-            raise PermissionError("could not remove interface")
+    def unlink_staged_source(path: Path, missing_ok: bool = False) -> None:
+        interface = path.name.startswith("vyupgrade_interface_") and path.suffix == ".vyi"
+        if interface or path.name.startswith(f".{contract.stem}.vyupgrade."):
+            raise PermissionError("could not remove staged source")
         unlink(path, missing_ok=missing_ok)
 
     if cleanup_fails:
-        monkeypatch.setattr(Path, "unlink", unlink_interface)
+        monkeypatch.setattr(Path, "unlink", unlink_staged_source)
 
     config = Config(paths=(contract,), compiler_hooks=CompilerHooks(provision_environment=provision))
     with pytest.raises(OSError) as exc_info:
-        if suffix == ".vyi":
+        if validate_target:
             compile_target_source(contract, contract.read_text(encoding="utf-8"), config)
         else:
             compile_source_file(contract, config, "0.4.1")
@@ -1033,6 +1038,34 @@ def test_adapter_hook_preserves_process_failures(
 
     assert result.failure_origin == origin
     assert not result.compiler_started
+
+
+def test_adapter_hook_preserves_exception_if_result_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\n")
+    failure = RuntimeError("adapter unavailable")
+    unlink = Path.unlink
+    result_path: Path | None = None
+
+    def run(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        nonlocal result_path
+        result_path = invocation.result_path
+        raise failure
+
+    def unlink_result(path: Path, missing_ok: bool = False) -> None:
+        if path == result_path:
+            raise PermissionError("could not remove adapter result")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_result)
+    config = Config(paths=(contract,), source_vyper="vyper", compiler_hooks=CompilerHooks(run_adapter=run))
+
+    with pytest.raises(RuntimeError) as exc_info:
+        compile_source_file(contract, config, "0.4.3")
+
+    assert exc_info.value is failure
 
 
 def test_explicit_compiler_is_not_provisioned(tmp_path, monkeypatch) -> None:

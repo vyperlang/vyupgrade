@@ -242,6 +242,9 @@ Import `CompilerHooks` from `vyupgrade.compiler`. Both hooks are optional.
   Raise `ProjectEnvironmentError` from `vyupgrade.compiler` to report a
   provisioning failure. Other callback exceptions propagate to the caller.
   Successful environments are cached for the lifetime of the Python process.
+  Temporary project mirrors are removed after the compile. Install dependencies
+  so they remain usable after the mirror is removed, for example with
+  `uv sync --no-editable`.
   Reuse the same `CompilerHooks` instance while the provisioning policy stays
   fixed, and create a new instance when it changes.
 - `run_adapter(invocation)` receives a `CompilerAdapterInvocation` and returns
