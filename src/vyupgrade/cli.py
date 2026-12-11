@@ -552,7 +552,7 @@ def _validate_or_layout_conflict(
 ) -> ValidationDecision | None:
     try:
         return engine.validate_migrations(batch, config, candidate_source)
-    except compiler.OverlayLayoutConflictError as exc:
+    except engine.ValidationLayoutError as exc:
         print(str(exc), file=sys.stderr)
         return None
 

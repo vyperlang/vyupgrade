@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -330,8 +332,9 @@ def test_write_closure_archive_missing_entry_fails(tmp_path: Path) -> None:
 def test_write_closure_archive_propagates_provisioning_error(tmp_path: Path) -> None:
     entry = tmp_path / "contract.vy"
     source = "#pragma version 0.4.3\n"
-    entry.write_text(source, encoding="utf-8")
-    output = tmp_path / "out.vyz"
+    invalid_parent = tmp_path / "file"
+    invalid_parent.touch()
+    output = invalid_parent / "out.vyz"
     failure = OSError("provisioning infrastructure unavailable")
 
     def provision(request: compiler.CompilerEnvironmentRequest) -> None:
@@ -346,6 +349,40 @@ def test_write_closure_archive_propagates_provisioning_error(tmp_path: Path) -> 
 
     assert exc_info.value is failure
     assert not output.exists()
+
+
+def test_write_closure_archive_reports_overlay_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = tmp_path / "contract.vy"
+    sources = {entry: "#pragma version 0.4.3\n"}
+    real_overlay = compiler.target_overlay
+
+    @contextmanager
+    def failing_overlay(
+        sources: Mapping[Path, str],
+        target_version: str,
+        search_paths: tuple[Path, ...],
+        *,
+        include_dependencies: bool,
+        snapshot: compiler.ImportClosure | None,
+    ) -> Iterator[compiler.TargetOverlay | None]:
+        with real_overlay(
+            sources, target_version, search_paths,
+            include_dependencies=include_dependencies, snapshot=snapshot,
+        ) as overlay:
+            yield overlay
+        raise OSError("overlay cleanup failed")
+
+    monkeypatch.setattr(compiler, "target_overlay", failing_overlay)
+    monkeypatch.setattr(
+        compiler, "compile_target_archive", lambda *_args: compiler.CompileResult("passed")
+    )
+
+    result = write_closure_archive(tmp_path / "out.vyz", entry, sources, Config(paths=(entry,)))
+
+    assert result.status == "failed"
+    assert result.error == "overlay cleanup failed"
 
 
 @pytest.mark.parametrize("destination", ["entry", "dependency-symlink"])

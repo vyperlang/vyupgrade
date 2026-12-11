@@ -703,6 +703,7 @@ def compile_target_archive(
         full.extend(["-W", "none"])
     full.append(str(staged.relative_to(overlay.root)))
 
+    cleanup_error: OSError | None = None
     try:
         process = _run_compiler_process(
             full,
@@ -713,49 +714,67 @@ def compile_target_archive(
             network_timeout=config.network_timeout,
             compiler_hooks=config.compiler_hooks,
             cwd=overlay.root,
+            source_text=source,
         )
-        try:
-            if process.compiler_started:
-                process = replace(
-                    process,
-                    validated_sources=(_content_identity(path, content_path=staged),),
-                )
-            if process.returncode is None:
-                return _failed_compile_result(
-                    process,
-                    process.error or "compiler process did not return a result",
-                )
-            if process.returncode != 0:
-                failure = _failed_compile_result(
-                    process,
-                    process.stderr.strip() or process.stdout.strip(),
-                )
-                return _restore_compile_error_paths(failure, overlay.paths, path, cwd=overlay.root)
-            if not tmp_out.is_file():
-                return _failed_compile_result(
-                    replace(process, failure_origin="adapter"),
-                    "target compiler did not produce archive output",
-                )
-            os.replace(tmp_out, output)
-        except OSError as exc:
-            return _failed_compile_result(replace(process, failure_origin="adapter"), str(exc))
-        return CompileResult(
-            "passed",
-            artifacts={"archive": str(output)},
-            stderr=process.stderr.strip() or None,
-            command=process.command,
-            resolved_compiler=process.resolved_compiler,
-            dependency_context=process.context,
-            compiler_started=process.compiler_started,
-            compiler_identity=process.compiler_identity,
-            compiler_authority=process.compiler_authority,
-            compiler_declarations=process.compiler_declarations,
-            completion_status=process.completion_status,
-            exit_status=process.exit_status,
-            validated_sources=process.validated_sources,
-        )
+        result = _publish_target_archive(process, path, staged, overlay, tmp_out, output)
     finally:
-        tmp_out.unlink(missing_ok=True)
+        try:
+            tmp_out.unlink(missing_ok=True)
+        except OSError as exc:
+            cleanup_error = exc
+    if cleanup_error is not None:
+        return _failed_compile_result(replace(process, failure_origin="adapter"), str(cleanup_error))
+    return result
+
+
+def _publish_target_archive(
+    process: _CompilerProcess,
+    path: Path,
+    staged: Path,
+    overlay: TargetOverlay,
+    temporary_archive: Path,
+    output: Path,
+) -> CompileResult:
+    try:
+        if process.compiler_started:
+            process = replace(
+                process,
+                validated_sources=(_content_identity(path, content_path=staged),),
+            )
+        if process.returncode is None:
+            return _failed_compile_result(
+                process,
+                process.error or "compiler process did not return a result",
+            )
+        if process.returncode != 0:
+            failure = _failed_compile_result(
+                process,
+                process.stderr.strip() or process.stdout.strip(),
+            )
+            return _restore_compile_error_paths(failure, overlay.paths, path, cwd=overlay.root)
+        if not temporary_archive.is_file():
+            return _failed_compile_result(
+                replace(process, failure_origin="adapter"),
+                "target compiler did not produce archive output",
+            )
+        os.replace(temporary_archive, output)
+    except OSError as exc:
+        return _failed_compile_result(replace(process, failure_origin="adapter"), str(exc))
+    return CompileResult(
+        "passed",
+        artifacts={"archive": str(output)},
+        stderr=process.stderr.strip() or None,
+        command=process.command,
+        resolved_compiler=process.resolved_compiler,
+        dependency_context=process.context,
+        compiler_started=process.compiler_started,
+        compiler_identity=process.compiler_identity,
+        compiler_authority=process.compiler_authority,
+        compiler_declarations=process.compiler_declarations,
+        completion_status=process.completion_status,
+        exit_status=process.exit_status,
+        validated_sources=process.validated_sources,
+    )
 
 
 def resolve_import_closure(

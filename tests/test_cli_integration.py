@@ -23,6 +23,7 @@ from vyupgrade.compiler import (
     CompilerAdapterInvocation,
     CompilerEnvironmentRequest,
     CompilerHooks,
+    OverlayLayoutConflictError,
     compare_artifact_details,
     compare_artifacts,
     compile_source_file,
@@ -914,6 +915,20 @@ def balanceOf(owner: address) -> uint256: ...
     assert file["validation"]["source_unavailable_artifacts"] == []
     assert file["validation"]["target_compile"] == "passed"
     assert file["validation"]["decision"]["status"] == "passed"
+
+
+def test_cli_propagates_provisioning_error_during_target_validation(tmp_path: Path) -> None:
+    interface = tmp_path / "IToken.vyi"
+    interface.write_text("@external\ndef balanceOf(owner: address) -> uint256: ...\n", encoding="utf-8")
+    failure = OverlayLayoutConflictError("callback failed")
+
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        raise failure
+
+    with pytest.raises(OverlayLayoutConflictError) as exc_info:
+        main([str(interface)], compiler_hooks=CompilerHooks(provision_environment=provision))
+
+    assert exc_info.value is failure
 
 
 def test_invalid_standalone_interface_is_not_written(tmp_path: Path) -> None:

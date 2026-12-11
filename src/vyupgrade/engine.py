@@ -54,6 +54,10 @@ from .versions import (
 CandidateSource = Callable[[Path, str], str]
 
 
+class ValidationLayoutError(OverlayLayoutConflictError):
+    """A layout conflict detected while staging or comparing validation overlays."""
+
+
 class CandidatePathConflictError(ValueError):
     """Raised when multiple migration candidates resolve to one destination."""
 
@@ -364,9 +368,12 @@ def validate_migrations(
                     snapshot=batch.snapshot,
                 ))
             except OverlayLayoutConflictError as exc:
-                raise OverlayLayoutConflictError(f"cannot export a shared closure: {exc}") from exc
+                raise ValidationLayoutError(f"cannot export a shared closure: {exc}") from exc
         if shared_overlay is not None and config.closure_output is not None:
-            retained = stage_retained_closure_inputs(config.closure_output, shared_overlay.root)
+            try:
+                retained = stage_retained_closure_inputs(config.closure_output, shared_overlay.root)
+            except OverlayLayoutConflictError as exc:
+                raise ValidationLayoutError(str(exc)) from exc
             batch.retained_closure_inputs = retained
             if not retained.files and len(scopes) == 1:
                 shared_overlay = None
@@ -394,13 +401,17 @@ def _validate_target_scope(
         ),
         (CompilerDeclaration("target-version", config.target_version),),
     )
-    with target_overlay(
-        sources,
-        config.target_version,
-        config.compiler_search_paths,
-        include_dependencies=config.include_dependencies,
-        snapshot=snapshot,
-    ) as overlay:
+    with ExitStack() as staging:
+        try:
+            overlay = staging.enter_context(target_overlay(
+                sources,
+                config.target_version,
+                config.compiler_search_paths,
+                include_dependencies=config.include_dependencies,
+                snapshot=snapshot,
+            ))
+        except OverlayLayoutConflictError as exc:
+            raise ValidationLayoutError(str(exc)) from exc
         shared_view = None
         if shared_overlay is not None:
             assert overlay is not None
@@ -495,17 +506,17 @@ def _check_shared_target(
         return
     shared = compile_target_source(path, source, config, shared_overlay)
     if shared.status != isolated.status:
-        raise OverlayLayoutConflictError(
+        raise ValidationLayoutError(
             f"cannot export a shared closure for {path}: {shared.stderr or shared.status}"
         )
     bytecode = (isolated.artifacts or {}).get("bytecode")
     if not isinstance(bytecode, str) or bytecode != (shared.artifacts or {}).get("bytecode"):
-        raise OverlayLayoutConflictError(
+        raise ValidationLayoutError(
             f"cannot export a shared closure for {path}: bytecode differs from the isolated project compile"
         )
     compared = compare_validation_artifacts(isolated, shared)
     if False in compared.equalities:
-        raise OverlayLayoutConflictError(
+        raise ValidationLayoutError(
             f"cannot export a shared closure for {path}: validation artifacts differ from the isolated project compile"
         )
 

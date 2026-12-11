@@ -4772,14 +4772,19 @@ def test_compile_target_archive_replaces_existing_output(tmp_path: Path, monkeyp
     assert list(tmp_path.glob(".out.vyz.vyupgrade-*")) == []
 
 
+@pytest.mark.parametrize("parent_is_file", [False, True])
 def test_compile_target_archive_cleans_temporary_output_on_failure(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parent_is_file: bool
 ) -> None:
     entry = tmp_path / "main.vy"
     staged = tmp_path / "overlay" / "main.vy"
     staged.parent.mkdir()
     staged.write_text("#pragma version 0.4.3\n")
-    output = tmp_path / "out.vyz"
+    parent = tmp_path
+    if parent_is_file:
+        parent = tmp_path / "file"
+        parent.touch()
+    output = parent / "out.vyz"
     overlay = TargetOverlay(
         staged.parent,
         {entry.resolve(): staged},
@@ -4788,7 +4793,8 @@ def test_compile_target_archive_cleans_temporary_output_on_failure(
     )
 
     def fake_run(command: list[str], *_args, **_kwargs):
-        Path(command[command.index("-o") + 1]).write_bytes(b"partial")
+        if not parent_is_file:
+            Path(command[command.index("-o") + 1]).write_bytes(b"partial")
         return _compiler_process(command, returncode=1, stdout="", stderr="archive failed")
 
     monkeypatch.setattr("vyupgrade.compiler._run_compiler_process", fake_run)
@@ -4802,7 +4808,11 @@ def test_compile_target_archive_cleans_temporary_output_on_failure(
     )
 
     assert result.status == "failed"
-    assert result.stderr == "archive failed"
+    if parent_is_file:
+        assert result.stderr is not None
+        assert "Not a directory" in result.stderr
+    else:
+        assert result.stderr == "archive failed"
     assert not output.exists()
     assert list(tmp_path.glob(".out.vyz.vyupgrade-*")) == []
 

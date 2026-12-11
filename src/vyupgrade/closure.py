@@ -165,37 +165,47 @@ def write_closure_archive(
     *, snapshot: compiler.ImportClosure | None = None,
 ) -> ClosureWriteResult:
     resolved = output
-    with ExitStack() as staging:
-        try:
-            resolved = output.resolve()
-            if entry not in sources:
-                return ClosureWriteResult(
-                    "failed",
-                    resolved,
-                    (),
-                    f"archive entry is missing from closure sources: {entry}",
-                )
-            snapshot = snapshot or compiler.resolve_import_closure(sources, config.compiler_search_paths)
-            if resolved in snapshot.files:
-                return ClosureWriteResult(
-                    "failed",
-                    resolved,
-                    (),
-                    f"refusing to overwrite closure source with archive: {resolved}",
-                )
-            overlay = staging.enter_context(
-                compiler.target_overlay(
-                    sources,
-                    config.target_version,
-                    config.compiler_search_paths,
-                    include_dependencies=True,
-                    snapshot=snapshot,
-                )
+    staging = ExitStack()
+    try:
+        resolved = output.resolve()
+        if entry not in sources:
+            return ClosureWriteResult(
+                "failed",
+                resolved,
+                (),
+                f"archive entry is missing from closure sources: {entry}",
             )
-        except (compiler.OverlayLayoutConflictError, OSError) as exc:
-            return ClosureWriteResult("failed", resolved, (), str(exc))
+        snapshot = snapshot or compiler.resolve_import_closure(sources, config.compiler_search_paths)
+        if resolved in snapshot.files:
+            return ClosureWriteResult(
+                "failed",
+                resolved,
+                (),
+                f"refusing to overwrite closure source with archive: {resolved}",
+            )
+        overlay = staging.enter_context(
+            compiler.target_overlay(
+                sources,
+                config.target_version,
+                config.compiler_search_paths,
+                include_dependencies=True,
+                snapshot=snapshot,
+            )
+        )
+    except (compiler.OverlayLayoutConflictError, OSError) as exc:
+        return ClosureWriteResult("failed", resolved, (), str(exc))
+
+    cleanup_error: OSError | None = None
+    try:
         assert overlay is not None
         result = compiler.compile_target_archive(entry, sources[entry], config, overlay, resolved)
+    finally:
+        try:
+            staging.close()
+        except OSError as exc:
+            cleanup_error = exc
+    if cleanup_error is not None:
+        return ClosureWriteResult("failed", resolved, (), str(cleanup_error))
     if result.status == "passed":
         return ClosureWriteResult("written", resolved, (resolved,))
     return ClosureWriteResult("failed", resolved, (), result.stderr)
