@@ -739,17 +739,21 @@ def f(x: int256) -> uint256:
 @pytest.mark.parametrize(
     ("declaration", "parameter_type", "expression", "replacement"),
     [
-        ("value: int256", "uint256", "self.value + 2", None),
-        ("(value): int256", "uint256", "self.value + 2", None),
-        ("value: uint8", "uint256", "self.value + 2", None),
-        ("value: decimal", "uint256", "(self.value  # numerator\n        ) / (self.value)", None),
-        ("value: uint256", "int256", "self.value + 2", "(self.value + 2)"),
-        ("value: uint256", "int256", "convert(self.value, uint256) + 2", "(self.value + 2)"),
-        ("value: uint256", "int256", "convert(self.value + 2, uint8)", None),
-        ("value: uint256", "int256", "self.value + 2 > 3", None),
+        ("counter: int256", "uint256", "self.counter + 2", None),
+        ("(counter): int256", "uint256", "self.counter + 2", None),
+        ("counter: uint8", "uint256", "self.counter + 2", None),
+        ("counter: decimal", "uint256", "(self.counter  # numerator\n        ) / (self.counter)", None),
+        ("counter: uint256", "int256", "self.counter + 2", "(self.counter + 2)"),
+        ("counter: uint256", "int256", "convert(self.counter, uint256) + 2", "(self.counter + 2)"),
+        ("counter: uint256", "int256", "convert(self.counter + 2, uint8)", None),
+        ("counter: uint256", "int256", "self.counter + 2 > 3", None),
         (
-            "value: uint256", "int256", "(self.value + 2  # self.value\n        )",
-            "((self.value + 2  # self.value\n        ))",
+            "counter: uint256", "int256", "(self.counter + 2  # self.counter\n        )",
+            "((self.counter + 2  # self.counter\n        ))",
+        ),
+        (
+            "counter: uint256", "int256", "self.counter + 2  # keep\n        ",
+            "(self.counter + 2  # keep\n        )",
         ),
     ],
 )
@@ -761,7 +765,7 @@ def test_redundant_convert_uses_storage_type_under_shadowing(
 {declaration}
 
 @external
-def f(value: {parameter_type}) -> uint256:
+def f(counter: {parameter_type}) -> uint256:
     return {cast}
 """
 
@@ -862,12 +866,15 @@ def test_redundant_convert_removed_from_constant_initializers(config) -> None:
     source = """# @version 0.3.10
 ZERO: constant(uint256) = convert(0, uint256)
 PRECISION_MUL: constant(uint256[2]) = [convert(1, uint256), convert(10 ** 6, uint256)]
+WITH_COMMENT: constant(uint256[2]) = [convert(1  # keep
+    , uint256), 2]
 """
 
     result = apply_rules(source, config())
 
     assert "ZERO: constant(uint256) = 0" in result.source
     assert "PRECISION_MUL: constant(uint256[2]) = [1, 10 ** 6]" in result.source
+    assert "WITH_COMMENT: constant(uint256[2]) = [(1  # keep\n    ), 2]" in result.source
 
 
 def test_multiline_integer_division(config) -> None:

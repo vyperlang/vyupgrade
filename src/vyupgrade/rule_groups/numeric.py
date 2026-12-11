@@ -26,6 +26,7 @@ from ..source import (
     code_mask,
     find_matching,
     line_number,
+    split_top_level_arg_spans,
     split_top_level_args,
     span_is_code,
 )
@@ -581,10 +582,15 @@ def _redundant_integer_convert_edits(
         close = find_matching(source, open_index)
         if close is None:
             continue
-        args = split_top_level_args(source[open_index + 1 : close])
+        raw_args = source[open_index + 1 : close]
+        args = split_top_level_arg_spans(raw_args, include_empty_separators=True)
         if args is None or len(args) != 2:
             continue
-        expr, target = args[0].strip(), args[1].strip()
+        (_, expr_end, expr), (_, _, target) = args
+        trailing = ""
+        if not mask[open_index + expr_end]:
+            # Keep the original line ending after a trailing comment.
+            trailing = raw_args[expr_end : raw_args.index(",", expr_end)]
         vars_for_line = facts.vars_at_line(line_number(source, match.start()))
         if (
             is_integer_type(target)
@@ -592,14 +598,15 @@ def _redundant_integer_convert_edits(
             and _integerish_expression(expr, vars_for_line)
             and not _expression_has_signed_integer(expr, vars_for_line)
         ):
-            edits.append(TextEdit(match.start(), close + 1, expr))
+            replacement = f"({expr}{trailing})" if "\n" in trailing or "\r" in trailing else expr
+            edits.append(TextEdit(match.start(), close + 1, replacement))
             fixes.append(
                 Fix(
                     "VY051",
                     line_number(source, match.start()),
                     "removed convert from constant initializer",
                     source[match.start() : close + 1],
-                    expr,
+                    replacement,
                 )
             )
             continue
@@ -632,7 +639,7 @@ def _redundant_integer_convert_edits(
             and not _expression_has_narrow_unsigned_integer(type_evidence, vars_for_line)
             and not _target_semantic_convert(expr, target)
         ):
-            replacement = f"({expr})"
+            replacement = f"({expr}{trailing})"
             edits.append(TextEdit(match.start(), close + 1, replacement))
             fixes.append(
                 Fix(
