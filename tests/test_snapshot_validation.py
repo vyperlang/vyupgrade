@@ -45,6 +45,18 @@ def test_closure_migration_outputs_a_compilable_project(tmp_path):
     assert helper.read_bytes() == original_helper
 
 
+def test_closure_write_refuses_entry_needing_migrated_dependencies(tmp_path, capsys):
+    entry, helper = _project(tmp_path)
+    before = entry.read_bytes(), helper.read_bytes()
+    output = tmp_path / "upgraded"
+    code = main([str(entry), "--include-dependencies", "--closure-output", str(output), "--write"])
+
+    assert code == 9
+    assert "in place beside its unmigrated dependencies" in capsys.readouterr().out
+    assert (entry.read_bytes(), helper.read_bytes()) == before
+    assert not output.exists()
+
+
 def test_backend_failure_is_not_successful_validation(tmp_path):
     entry = tmp_path / "bad.vy"
     source = '''#pragma version 0.3.10
@@ -345,7 +357,8 @@ def test_single_project_closure_compiles_with_retained_output_sources(tmp_path, 
 
 
 def test_late_retained_closure_file_blocks_source_writes(tmp_path, monkeypatch, capsys):
-    entry, _helper = _project(tmp_path)
+    entry, helper = _project(tmp_path)
+    helper.write_bytes(helper.read_bytes().replace(b"0.4.2", b"^0.4.2"))
     source = entry.read_bytes()
     output = tmp_path / "output"
     original_validate = engine.validate_migrations

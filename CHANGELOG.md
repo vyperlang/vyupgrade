@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `--write` with `--include-dependencies` recompiles each rewritten project
+  file beside the dependency sources kept in place, and refuses the write
+  (exit `9`) unless it compiles as validated. Before, an entry whose
+  dependencies needed migration was rewritten in place and then failed to
+  compile against them.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
