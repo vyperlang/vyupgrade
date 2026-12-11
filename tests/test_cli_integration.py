@@ -840,6 +840,43 @@ def test_nested_interface_import_rewrite_uses_original_compiler_binding(
         assert direct.returncode == 0, direct.stderr
 
 
+@pytest.mark.parametrize(
+    "modern_version,agree", [("0.4.1", True), ("0.5.0b1", True), ("0.4.1", False)]
+)
+def test_mixed_version_consumers_vote_on_the_resolved_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling_interfaces: Path,
+    modern_version: str, agree: bool,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    importer = sibling_interfaces / "IA.vyi"
+    importer.write_text("import IB\n@view\n@external\ndef rate() -> uint256:\n    ...\n")
+    legacy = Path("Legacy.vy")
+    legacy.write_text("# pragma version 0.4.0\nfrom interfaces import IA\n")
+    modern = Path("Modern.vy")
+    modern.write_text(f"# pragma version {modern_version}\nfrom interfaces import IA\n")
+    roots = [tmp_path, sibling_interfaces]
+    if not agree:
+        (sibling_interfaces / "IB.vy").write_text("@external\ndef rate() -> uint256:\n    return 0\n")
+        vendor = Path("vendor")
+        vendor.mkdir()
+        (vendor / "IB.vyi").symlink_to(sibling_interfaces / "IB.vyi")
+        roots[-1] = vendor
+
+    report = Path("report.json")
+    assert main([
+        str(legacy), str(modern), str(sibling_interfaces), "--compiler-search-paths", *map(str, roots),
+        "--write", "--format", "none", "--target-version", "0.5.0b1", "--report-json", str(report),
+    ]) == 0
+
+    expected = "from . import IB" if agree else "import IB"
+    assert expected in importer.read_text().splitlines()
+    files = json.loads(report.read_text())["files"]
+    result = next(file for file in files if Path(file["path"]) == importer)
+    assert any(diagnostic["rule"] == "VYD015" for diagnostic in result["diagnostics"]) == (not agree)
+    direct = _compile_vyper_050b1(modern, *roots)
+    assert direct.returncode == 0, direct.stderr
+
+
 @pytest.mark.parametrize("alias,rewrite", [("IRole", False), ("IRole", True), ("Role", True)])
 def test_locked_source_rewrites_dotted_import_in_migrated_dependency(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str, rewrite: bool

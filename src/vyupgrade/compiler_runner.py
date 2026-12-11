@@ -16,7 +16,10 @@ import tempfile
 import traceback
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from vyper.compiler.phases import CompilerData
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
@@ -386,25 +389,28 @@ def _collect_source_evidence(data, evidence_format):
     return None
 
 
-def _source_import_inventory(data) -> ImportInventory:
+def _source_import_inventory(data: CompilerData) -> ImportInventory:
     from vyper.ast import Import
 
     imports: list[ImportBinding] = []
     resolved = getattr(data, "resolved_imports", None)
     if resolved is None:  # Vyper 0.4.0 resolves imports during semantic analysis.
         modules = (data.compilation_target, *data.input_bundle._cache._ast_of.values())
-        for module in modules:
-            for node in module.get_children(Import):
-                target = node._metadata["import_info"].compiler_input
+    else:
+        modules = resolved.seen
+    for module in modules:
+        for node in module.get_children(Import):
+            metadata = node._metadata
+            infos = metadata["import_infos"] if "import_infos" in metadata else (metadata["import_info"],)
+            for info in infos:
+                target = info.compiler_input
                 imports.append(ImportBinding(
                     importer=str(module.resolved_path),
-                    name=node.name,
+                    name=info.qualified_module_name,
                     request=str(target.path),
                     target=str(target.resolved_path),
                     sha256=target.sha256sum,
                 ))
-    else:
-        modules = resolved.seen
     return ImportInventory(
         {
             str(module.resolved_path): hashlib.sha256(module.full_source_code.encode("utf-8")).hexdigest()
