@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 
 from ..analysis import (
@@ -655,7 +656,33 @@ def _resolve_arithmetic_storage(expr: str, facts: SourceFacts) -> str | None:
         if storage_type != "uint256":
             return None
         edits.append(TextEdit(match.start(), match.end(), "1"))
-    return apply_edits(expr, edits)
+    if not edits:
+        return expr
+    if not _can_have_uint256_arithmetic_result(expr):
+        return None
+    return apply_edits(code, edits)
+
+
+def _can_have_uint256_arithmetic_result(expr: str) -> bool:
+    try:
+        operand = ast.parse(f"({expr}\n)", mode="eval").body
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    pending: list[ast.AST] = [operand]
+    while pending:
+        match pending.pop():
+            case ast.Call(func=ast.Name(id="convert"), args=[_, ast.Name(id="uint256")]):
+                continue
+            case (
+                ast.Call(func=ast.Name(id="convert"))
+                | ast.Compare()
+                | ast.BoolOp()
+                | ast.UnaryOp(op=ast.Not())
+            ):
+                return False
+            case node:
+                pending.extend(ast.iter_child_nodes(node))
+    return True
 
 
 def _target_semantic_convert(expr: str, target: str) -> bool:

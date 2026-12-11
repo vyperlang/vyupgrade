@@ -745,6 +745,12 @@ def f(x: int256) -> uint256:
         ("value: decimal", "uint256", "(self.value  # numerator\n        ) / (self.value)", None),
         ("value: uint256", "int256", "self.value + 2", "(self.value + 2)"),
         ("value: uint256", "int256", "convert(self.value, uint256) + 2", "(self.value + 2)"),
+        ("value: uint256", "int256", "convert(self.value + 2, uint8)", None),
+        ("value: uint256", "int256", "self.value + 2 > 3", None),
+        (
+            "value: uint256", "int256", "(self.value + 2  # self.value\n        )",
+            "((self.value + 2  # self.value\n        ))",
+        ),
     ],
 )
 def test_redundant_convert_uses_storage_type_under_shadowing(
