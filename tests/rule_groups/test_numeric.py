@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -734,6 +736,56 @@ def f(x: int256) -> uint256:
     assert "return convert(E18 * E18 // (E18 + 10 * x), uint256)" in result.source
 
 
+FULLWIDTH_COUNTER = "\uff43\uff4f\uff55\uff4e\uff54\uff45\uff52"
+FULLWIDTH_SELF = "\uff53\uff45\uff4c\uff46"
+
+
+@pytest.mark.parametrize(
+    ("declaration", "parameter_type", "expression", "replacement"),
+    [
+        ("counter: int256", "uint256", "self.counter + 2", None),
+        ("(counter): int256", "uint256", "self.counter + 2", None),
+        ("counter: uint8", "uint256", "self.counter + 2", None),
+        ("counter: decimal", "uint256", "(self.counter  # numerator\n        ) / (self.counter)", None),
+        ("counter: uint256", "int256", "self.counter + 2", "(self.counter + 2)"),
+        ("counter: uint256", "int256", "convert(self.counter, uint256) + 2", "(self.counter + 2)"),
+        ("counter: uint256", "int256", "convert(self.counter + 2, uint8)", None),
+        ("counter: uint256", "int256", "self.counter + 2 > 3", None),
+        ("counter: uint256", "int256", "[-1, 2][self.counter % 2]", None),
+        ("counter: int256", "uint256", f"self.{FULLWIDTH_COUNTER} + 2", None),
+        (f"{FULLWIDTH_COUNTER}: int256", "uint256", f"{FULLWIDTH_SELF}.{FULLWIDTH_COUNTER} + 2", None),
+        (
+            "counter: uint256", "int256",
+            f"self.{FULLWIDTH_COUNTER} + 2", f"(self.{FULLWIDTH_COUNTER} + 2)",
+        ),
+        (
+            "counter: uint256", "int256", "(self.counter + 2  # self.counter\n        )",
+            "((self.counter + 2  # self.counter\n        ))",
+        ),
+        (
+            "counter: uint256", "int256", "self.counter + 2  # keep\n        ",
+            "(self.counter + 2  # keep\n        )",
+        ),
+    ],
+)
+def test_redundant_convert_uses_storage_type_under_shadowing(
+    config, declaration: str, parameter_type: str, expression: str, replacement: str | None
+) -> None:
+    cast = f"convert({expression}, uint256)"
+    source = f"""# @version 0.3.10
+{declaration}
+
+@external
+def f(counter: {parameter_type}) -> uint256:
+    return {cast}
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY051"})))
+
+    expected = source if replacement is None else source.replace(cast, replacement)
+    assert result.source == expected
+
+
 def test_redundant_convert_to_same_integer_type(config) -> None:
     source = """# @version 0.3.10
 PRECISION: constant(uint256) = 10**18
@@ -825,12 +877,15 @@ def test_redundant_convert_removed_from_constant_initializers(config) -> None:
     source = """# @version 0.3.10
 ZERO: constant(uint256) = convert(0, uint256)
 PRECISION_MUL: constant(uint256[2]) = [convert(1, uint256), convert(10 ** 6, uint256)]
+WITH_COMMENT: constant(uint256[2]) = [convert(1  # keep
+    , uint256), 2]
 """
 
     result = apply_rules(source, config())
 
     assert "ZERO: constant(uint256) = 0" in result.source
     assert "PRECISION_MUL: constant(uint256[2]) = [1, 10 ** 6]" in result.source
+    assert "WITH_COMMENT: constant(uint256[2]) = [(1  # keep\n    ), 2]" in result.source
 
 
 def test_multiline_integer_division(config) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 
 from ..analysis import (
@@ -25,6 +26,7 @@ from ..source import (
     code_mask,
     find_matching,
     line_number,
+    split_top_level_arg_spans,
     split_top_level_args,
     span_is_code,
 )
@@ -552,6 +554,20 @@ def _name_is_imported(source: str, name: str) -> bool:
 def _redundant_integer_convert(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
+    all_fixes: list[Fix] = []
+    while True:
+        edits, fixes = _redundant_integer_convert_edits(rule_context)
+        selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
+        source = apply_edits(rule_context.source, selected_edits)
+        all_fixes.extend(selected_fixes)
+        if len(selected_edits) == len(edits):
+            return source, all_fixes, []
+        rule_context = rule_context.with_source(source)
+
+
+def _redundant_integer_convert_edits(
+    rule_context: RuleContext,
+) -> tuple[list[TextEdit], list[Fix]]:
     source = rule_context.source
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
@@ -564,10 +580,15 @@ def _redundant_integer_convert(
         close = find_matching(source, open_index)
         if close is None:
             continue
-        args = split_top_level_args(source[open_index + 1 : close])
+        raw_args = source[open_index + 1 : close]
+        args = split_top_level_arg_spans(raw_args, include_empty_separators=True)
         if args is None or len(args) != 2:
             continue
-        expr, target = args[0].strip(), args[1].strip()
+        (_, expr_end, expr), (_, _, target) = args
+        trailing = ""
+        if not mask[open_index + expr_end]:
+            # Keep the original line ending after a trailing comment.
+            trailing = raw_args[expr_end : raw_args.index(",", expr_end)]
         vars_for_line = facts.vars_at_line(line_number(source, match.start()))
         if (
             is_integer_type(target)
@@ -575,14 +596,15 @@ def _redundant_integer_convert(
             and _integerish_expression(expr, vars_for_line)
             and not _expression_has_signed_integer(expr, vars_for_line)
         ):
-            edits.append(TextEdit(match.start(), close + 1, expr))
+            replacement = f"({expr}{trailing})" if "\n" in trailing or "\r" in trailing else expr
+            edits.append(TextEdit(match.start(), close + 1, replacement))
             fixes.append(
                 Fix(
                     "VY051",
                     line_number(source, match.start()),
                     "removed convert from constant initializer",
                     source[match.start() : close + 1],
-                    expr,
+                    replacement,
                 )
             )
             continue
@@ -608,12 +630,10 @@ def _redundant_integer_convert(
         if target != "uint256" or expr.lstrip().startswith("-") or not re.search(r"[-+*/%]", expr):
             continue
         if (
-            _integerish_expression(expr, vars_for_line)
-            and not _expression_has_signed_integer(expr, vars_for_line)
-            and not _expression_has_narrow_unsigned_integer(expr, vars_for_line)
+            _is_uint256_arithmetic(expr, vars_for_line, facts)
             and not _target_semantic_convert(expr, target)
         ):
-            replacement = f"({expr})"
+            replacement = f"({expr}{trailing})"
             edits.append(TextEdit(match.start(), close + 1, replacement))
             fixes.append(
                 Fix(
@@ -624,7 +644,50 @@ def _redundant_integer_convert(
                     replacement,
                 )
             )
-    return apply_edits(source, edits), fixes, []
+    return edits, fixes
+
+
+def _is_uint256_arithmetic(expr: str, vars_for_line: dict[str, str], facts: SourceFacts) -> bool:
+    if "self" in expr or not expr.isascii():
+        try:
+            operand = ast.parse(f"({expr}\n)", mode="eval").body
+        except (SyntaxError, ValueError, RecursionError):
+            return False
+        if any(type(node) is ast.Name and node.id == "self" for node in ast.walk(operand)):
+            return _has_uint256_result(operand, vars_for_line, facts)
+    return (
+        _integerish_expression(expr, vars_for_line)
+        and not _expression_has_signed_integer(expr, vars_for_line)
+        and not _expression_has_narrow_unsigned_integer(expr, vars_for_line)
+    )
+
+
+def _has_uint256_result(
+    operand: ast.expr, vars_for_line: dict[str, str], facts: SourceFacts
+) -> bool:
+    pending = [operand]
+    while pending:
+        match pending.pop():
+            case ast.BinOp(
+                left=left,
+                op=ast.Add() | ast.Sub() | ast.Mult() | ast.Div()
+                | ast.FloorDiv() | ast.Mod() | ast.Pow(),
+                right=right,
+            ):
+                pending.extend((left, right))
+            case ast.Attribute(value=ast.Name(id="self"), attr=name):
+                if infer_expr_type(f"self.{name}", {}, facts, preserve_shape=True) != "uint256":
+                    return False
+            case ast.Name(id=name):
+                if infer_expr_type(name, vars_for_line, facts, preserve_shape=True) != "uint256":
+                    return False
+            case ast.Constant(value=value) if type(value) is int:
+                continue
+            case ast.Call(func=ast.Name(id="convert"), args=[_, ast.Name(id="uint256")], keywords=[]):
+                continue
+            case _:
+                return False
+    return True
 
 
 def _target_semantic_convert(expr: str, target: str) -> bool:
