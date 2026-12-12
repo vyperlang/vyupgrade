@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
+from tokenize import TokenInfo
 
 from ..analysis import (
     SourceFacts,
@@ -22,6 +24,7 @@ from ..source import (
     apply_edits,
     find_matching,
     line_number,
+    logical_statement_tokens,
     split_top_level_arg_spans,
     split_top_level_args,
     span_is_code,
@@ -30,6 +33,13 @@ from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
     is_unsigned_integer_type as _is_unsigned_integer_type,
 )
+
+
+_RANGE_COMPARISON_START = {
+    "(", "[", "{", ":", ",", ";", "=", "assert", "return", "if", "elif", "else", "not",
+    "and", "or", "+=", "-=", "*=", "/=", "//=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+}
+_RANGE_COMPARISON_END = {")", "]", "}", ":", ",", ";", "and", "or", "if", "else"}
 
 
 @dataclass(frozen=True)
@@ -69,7 +79,7 @@ def _typed_range_loops(rule_context: RuleContext) -> tuple[str, list[Fix], list[
             continue
         if var_type == "uint256" and _range_iterable_has_literal_bounds(iterable):
             var_type = _narrow_unsigned_range_loop_operand_type(
-                source[match.end() :], match.group(2), vars_for_line
+                rule_context, line, match.end(), match.group(2), vars_for_line
             ) or var_type
         if var_type == "int256" and _range_iterable_has_leading_negative_start(iterable):
             var_type = _negative_range_loop_operand_type(
@@ -739,20 +749,96 @@ def _range_iterable_has_literal_bounds(iterable: str) -> bool:
 
 
 def _narrow_unsigned_range_loop_operand_type(
-    following_source: str, loop_var: str, vars_for_line: dict[str, str]
+    context: RuleContext, line: int, body_start: int, loop_var: str, vars_for_line: dict[str, str]
 ) -> str | None:
-    candidate_types: set[str] = set()
+    support_by_type: dict[str, bool] = {}
+    iterator = re.escape(loop_var)
+    comparison = r"(?:[<>]=?|==|!=)"
     for name, type_name in vars_for_line.items():
         normalized = normalize_type(type_name)
         if not _is_narrow_unsigned_integer_type(normalized):
             continue
-        name_ref = rf"(?:self\.)?{re.escape(name)}"
-        if re.search(
-            rf"\b(?:{re.escape(loop_var)}\s*(?:[<>]=?|==|!=)\s*{name_ref}|{name_ref}\s*(?:[<>]=?|==|!=)\s*{re.escape(loop_var)}|{name_ref}\s*[-+]\s*{re.escape(loop_var)}|{re.escape(loop_var)}\s*[-+]\s*{name_ref})\b",
-            following_source,
-        ):
-            candidate_types.add(normalized)
-    return next(iter(candidate_types)) if len(candidate_types) == 1 else None
+        escaped_name = re.escape(name)
+        name_ref = rf"(?:self\.)?{escaped_name}"
+        pattern = re.compile(
+            rf"\b(?:{iterator}\s*{comparison}\s*{name_ref}|{name_ref}\s*{comparison}\s*{iterator}"
+            rf"|{name_ref}\s*[-+]\s*{iterator}|{iterator}\s*[-+]\s*{name_ref})\b"
+        )
+        storage_type = context.facts.storage_vars.get(name)
+        excluded_spans: set[tuple[int, int]] = set()
+        if is_integer_type(storage_type) and normalize_type(storage_type or "") != normalized:
+            qualified = rf"self\.{escaped_name}"
+            pair = rf"{iterator}\s*{comparison}\s*{qualified}|{qualified}\s*{comparison}\s*{iterator}"
+            excluded_spans = _direct_range_comparisons(context, line, body_start, pair)
+        for match in pattern.finditer(context.source, body_start):
+            if match.span() in excluded_spans:
+                support_by_type.setdefault(normalized, False)
+                continue
+            support_by_type[normalized] = True
+            break
+    if len(support_by_type) != 1:
+        return None
+    candidate, has_support = next(iter(support_by_type.items()))
+    return candidate if has_support else None
+
+
+def _direct_range_comparisons(
+    context: RuleContext, line: int, body_start: int, pair: str
+) -> set[tuple[int, int]]:
+    comparison = re.compile(pair)
+    spans: set[tuple[int, int]] = set()
+    for statement in _range_suite_statements(context, line, body_start):
+        # A bare iterator, a comparison operator, and self.name take five tokens.
+        for index in range(len(statement) - 4):
+            if index and statement[index - 1].string not in _RANGE_COMPARISON_START:
+                continue
+            after = index + 5
+            if after < len(statement) and statement[after].string not in _RANGE_COMPARISON_END:
+                continue
+            start_line, start_column = statement[index].start
+            end_line, end_column = statement[after - 1].end
+            start = context.line_offsets[line + start_line - 2] + start_column
+            end = context.line_offsets[line + end_line - 2] + end_column
+            if comparison.fullmatch(context.source, start, end):
+                spans.add((start, end))
+    return spans
+
+
+def _range_suite_statements(
+    context: RuleContext, line: int, body_start: int
+) -> Iterator[list[TokenInfo]]:
+    offset = context.line_offsets[line - 1]
+    statements = logical_statement_tokens(context.source[offset:])
+    header = next(statements, None)
+    if header is None:
+        return
+    if header[-1].string != ":":
+        yield [token for token in header if token.start >= (1, body_start - offset)]
+        return
+    header_indent = _line_indent(header[0].line.expandtabs())
+    suite_indent = None
+    for statement in statements:
+        indent = _line_indent(statement[0].line.expandtabs())
+        if indent <= header_indent:
+            break
+        if suite_indent is None:
+            suite_indent = indent
+        if indent == suite_indent:
+            yield _without_nested_inline_suite(statement)
+
+
+def _without_nested_inline_suite(statement: list[TokenInfo]) -> list[TokenInfo]:
+    if statement[0].string not in {"if", "elif", "else", "for"}:
+        return statement
+    depth = 0
+    for index, token in enumerate(statement):
+        if token.string in {"(", "[", "{"}:
+            depth += 1
+        elif token.string in {")", "]", "}"}:
+            depth -= 1
+        elif token.string == ":" and depth == 0:
+            return statement[: index + 1]
+    return statement
 
 
 def _is_narrow_unsigned_integer_type(type_name: str) -> bool:

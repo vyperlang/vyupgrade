@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -55,6 +57,87 @@ def f():
     result = apply_rules(source, config())
 
     assert "for i: int128 in range(N_COINS):" in result.source
+
+
+@pytest.mark.parametrize(
+    "suite",
+    [
+        "\n        assert i < self.limit",
+        " assert self.limit > i",
+        "\n        if i < self.limit:\n            pass",
+        "\n        if i < self.limit: pass",
+        "\n        ok: bool = i < self.limit",
+        "\n        assert (i < self.limit)",
+        "\n        x: uint256 = (\n            2\n    )\n        assert i < self.limit",
+    ],
+)
+def test_literal_range_ignores_shadowing_parameter_for_storage_comparison(
+    config, suite: str
+) -> None:
+    source = f"""# @version 0.3.10
+limit: uint256
+
+@external
+@view
+def f(limit: uint8):
+    for i in range(300):{suite}
+"""
+
+    result = apply_rules(source, config())
+
+    assert "for i: uint256 in range(300):" in result.source
+
+
+@pytest.mark.parametrize("separator", ["\f", "\u2028"])
+def test_literal_range_counts_only_vyper_line_boundaries(config, separator: str) -> None:
+    source = f"""# @version 0.3.10
+limit: uint256
+
+@external
+@view
+def f(limit: uint8):
+    for i in range(3):
+        checked: uint8 = i # a{separator}# b{separator}# c
+    for i in range(300):
+        assert i < self.limit
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY070"})))
+
+    assert "for i: uint8 in range(3):" in result.source
+    assert "for i: uint256 in range(300):" in result.source
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected_type"),
+    [
+        ("assert i < limit", "uint8"),
+        ("if True: assert i < self.limit", "uint8"),
+        ("if True:\n            assert i < self.limit", "uint8"),
+        ('if len(":") == 1: assert i < self.limit', "uint8"),
+        ("assert i < self.same_width\n        assert i < self.limit", "uint8"),
+        ("# assert i < self.limit\n        checked: uint8 = i", "uint8"),
+        ("checked: uint8 = i\n\n@external\n@view\ndef g(i: uint256):\n    assert i < self.limit", "uint8"),
+        ("assert i < self.limit\n\n@external\ndef g(i: uint16, other: uint16):\n    assert i < other", "uint256"),
+    ],
+)
+def test_literal_range_preserves_other_original_peer_evidence(
+    config, statement: str, expected_type: str
+) -> None:
+    source = f"""# @version 0.3.10
+same_width: uint8
+limit: uint256
+
+@external
+@view
+def f(limit: uint8, other: uint16):
+    for i in range(3):
+        {statement}
+"""
+
+    result = apply_rules(source, config())
+
+    assert f"for i: {expected_type} in range(3):" in result.source
 
 
 def test_negative_range_bound_converts_unsigned_constant_to_signed(config) -> None:
