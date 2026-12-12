@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from ..analysis import (
     SourceFacts,
     infer_expr_type,
+    infer_self_storage_type,
     is_integer_type,
     iterable_element_type,
     normalize_type,
@@ -18,7 +19,6 @@ from ..rule_helpers import (
 )
 from ..rule_registry import Rule, RuleContext, crossing
 from ..source import (
-    IDENT_RE,
     TextEdit,
     apply_edits,
     find_matching,
@@ -374,18 +374,18 @@ def _range_loop_var_type(iterable: str, vars_for_line: dict[str, str], facts: So
     if _leading_negative_expression(positional[0]):
         return "int256"
     start_type = _range_endpoint_type(positional[0], vars_for_line, facts)
-    if len(positional) > 1 and is_integer_type(start_type) and not _literal_integer(positional[0]):
+    if len(positional) == 1:
+        return start_type if is_integer_type(start_type) else "uint256"
+    if is_integer_type(start_type) and not _literal_integer(positional[0]):
         return start_type
-    bound = positional[1] if len(positional) > 1 else positional[0]
-    bound_type = _range_endpoint_type(bound, vars_for_line, facts)
+    bound_type = _range_endpoint_type(positional[1], vars_for_line, facts)
     return bound_type if is_integer_type(bound_type) else "uint256"
 
 
 def _range_endpoint_type(
     expr: str, vars_for_line: dict[str, str], facts: SourceFacts
 ) -> str | None:
-    field = re.fullmatch(rf"self\.({IDENT_RE.pattern})", expr)
-    if field is not None and is_integer_type(facts.storage_vars.get(field[1])):
+    if is_integer_type(infer_self_storage_type(expr, facts)):
         return infer_expr_type(expr, vars_for_line, facts)
     return infer_expr_type(expr, vars_for_line)
 

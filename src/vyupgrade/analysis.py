@@ -479,7 +479,7 @@ def infer_expr_type(
     if empty_match:
         return empty_match.group(1).strip()
     if facts is not None:
-        storage_type = _infer_self_storage_type(expr, facts)
+        storage_type = infer_self_storage_type(expr, facts)
         if storage_type is not None:
             return unwrap_type(storage_type) if preserve_shape else normalize_type(storage_type)
         internal_call_type = _infer_internal_call_type(expr, facts)
@@ -571,7 +571,7 @@ def _infer_internal_call_type(expr: str, facts: SourceFacts) -> str | None:
     return facts.function_return_names.get(match.group(1))
 
 
-def _infer_self_storage_type(expr: str, facts: SourceFacts) -> str | None:
+def infer_self_storage_type(expr: str, facts: SourceFacts) -> str | None:
     match = re.fullmatch(r"self\.([A-Za-z_][A-Za-z0-9_]*)", expr)
     if match is None:
         return None
