@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import re
 import tokenize
 import unicodedata
@@ -25,6 +26,7 @@ from ..source import (
     logical_statement_tokens,
     lone_cr_as_lf,
     replace_identifier,
+    source_lines,
     split_top_level_arg_spans,
     span_is_code,
 )
@@ -298,6 +300,10 @@ def _interface_method_modes(source: str) -> Iterator[tuple[str, str, tokenize.To
                 method = None
 
 
+def _masked_code(text: str, mask: list[bool]) -> str:
+    return "".join(char if live else " " for char, live in zip(text, mask, strict=True))
+
+
 def _conformance_only_methods(
     source: str, implemented: set[str], facts: SourceFacts,
 ) -> set[tuple[str, str]]:
@@ -305,7 +311,7 @@ def _conformance_only_methods(
         return set()
     # Count the whole source so a partial parse cannot silently omit a use.
     # Vyper normalizes identifiers before resolving them.
-    code = "".join(c if live else " " for c, live in zip(source, code_mask(source), strict=True))
+    code = _masked_code(source, code_mask(source))
     code = unicodedata.normalize("NFKC", code)
     local = set(re.findall(r"^interface[ \t]+(\w+)\b", code, re.MULTILINE))
     uses = Counter(re.findall(r"\w+", code))
@@ -1157,8 +1163,10 @@ def _interface_default_function(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    lines = source.splitlines(keepends=True)
-    offsets = _line_offsets(source)
+    if "__default__" not in source:
+        return source, [], []
+    lines = source_lines(source)
+    offsets = rule_context.line_offsets
     mask = rule_context.code_mask
     interface_indent: int | None = None
     edits: list[TextEdit] = []
@@ -1166,56 +1174,82 @@ def _interface_default_function(
     index = 0
 
     while index < len(lines):
-        line = lines[index]
+        start_index = index
+        index += 1
+        line = lines[start_index]
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
-            index += 1
             continue
-        if not _line_match_starts_outside_string(source, mask, offsets[index]):
-            index += 1
+        if not _line_match_starts_outside_string(source, mask, offsets[start_index]):
             continue
-        indent = len(line) - len(line.lstrip(" \t"))
+        prefix = line[:len(line) - len(line.lstrip(" \t\f"))]
+        indent = len(prefix.rsplit("\f", 1)[-1].expandtabs())
         header = line.split("#", 1)[0].strip()
         if re.match(r"interface\s+[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?:\s*$", header):
             interface_indent = indent
-            index += 1
             continue
         if interface_indent is not None and indent <= interface_indent:
             interface_indent = None
         if interface_indent is None or not re.match(r"def\s+__default__\s*\(", stripped):
-            index += 1
             continue
 
-        start_index = index
-        header_lines = [line]
-        index += 1
-        while index < len(lines) and not _interface_header_complete("".join(header_lines)):
-            header_lines.append(lines[index])
-            index += 1
+        header_end = _interface_header_end(lines, offsets, mask, start_index)
+        if header_end is None:
+            continue
+        index = header_end
         start = offsets[start_index]
         end = offsets[index] if index < len(offsets) else len(source)
-        before = source[start:end].rstrip()
+        header_source = source[start:end]
+        if _header_has_non_version_pragma(header_source):
+            continue
         edits.append(TextEdit(start, end, ""))
         fixes.append(
             Fix(
                 "VY123",
                 start_index + 1,
                 "removed interface default function",
-                before,
+                header_source.rstrip(),
                 "",
             )
         )
     return apply_edits(source, edits), fixes, []
 
 
-def _interface_header_complete(header: str) -> bool:
+def _interface_header_end(
+    lines: list[str], offsets: list[int], mask: list[bool], start: int
+) -> int | None:
     depth = 0
-    for char in header:
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-    return depth == 0 and bool(re.search(r":[ \t]*(?:\w+\s*)?(?:#.*)?$", header.rstrip()))
+    has_colon = False
+    for row in range(start, len(lines)):
+        line = lines[row]
+        offset = offsets[row]
+        code = _masked_code(line, mask[offset:offset + len(line)]).rstrip()
+        for char in code:
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+                if depth < 0:
+                    return None
+            elif char == ":" and depth == 0:
+                has_colon = True
+        if depth == 0 and not code.endswith("\\"):
+            return row + 1 if has_colon else None
+    return None
+
+
+def _header_has_non_version_pragma(header: str) -> bool:
+    if "pragma " not in header:
+        return False
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(header)).readline):
+            if token.type == tokenize.COMMENT and re.match(
+                r"pragma (?!\s*version )", token.string[1:].strip()
+            ):
+                return True
+    except (IndentationError, tokenize.TokenError):
+        return True
+    return False
 
 
 RULES = (
