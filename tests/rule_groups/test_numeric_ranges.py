@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -55,6 +57,58 @@ def f():
     result = apply_rules(source, config())
 
     assert "for i: int128 in range(N_COINS):" in result.source
+
+
+@pytest.mark.parametrize(
+    "suite",
+    [
+        "\n        assert i < self.limit",
+        " assert self.limit > i",
+        "\n        if i < self.limit:\n            pass",
+    ],
+)
+def test_literal_range_ignores_shadowing_parameter_for_storage_comparison(
+    config, suite: str
+) -> None:
+    source = f"""# @version 0.3.10
+limit: uint256
+
+@external
+@view
+def f(limit: uint8):
+    for i in range(300):{suite}
+"""
+
+    result = apply_rules(source, config())
+
+    assert "for i: uint256 in range(300):" in result.source
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected_type"),
+    [
+        ("assert i < limit", "uint8"),
+        ("# assert i < self.limit\n        checked: uint8 = i", "uint8"),
+        ("checked: uint8 = i\n\n@external\n@view\ndef g(i: uint256):\n    assert i < self.limit", "uint8"),
+        ("assert i < self.limit\n\n@external\ndef g(i: uint16, other: uint16):\n    assert i < other", "uint256"),
+    ],
+)
+def test_literal_range_preserves_other_original_peer_evidence(
+    config, statement: str, expected_type: str
+) -> None:
+    source = f"""# @version 0.3.10
+limit: uint256
+
+@external
+@view
+def f(limit: uint8, other: uint16):
+    for i in range(3):
+        {statement}
+"""
+
+    result = apply_rules(source, config())
+
+    assert f"for i: {expected_type} in range(3):" in result.source
 
 
 def test_negative_range_bound_converts_unsigned_constant_to_signed(config) -> None:

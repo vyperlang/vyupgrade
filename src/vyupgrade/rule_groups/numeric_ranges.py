@@ -69,7 +69,7 @@ def _typed_range_loops(rule_context: RuleContext) -> tuple[str, list[Fix], list[
             continue
         if var_type == "uint256" and _range_iterable_has_literal_bounds(iterable):
             var_type = _narrow_unsigned_range_loop_operand_type(
-                source[match.end() :], match.group(2), vars_for_line
+                rule_context, line, match.end(), match.group(2), vars_for_line
             ) or var_type
         if var_type == "int256" and _range_iterable_has_leading_negative_start(iterable):
             var_type = _negative_range_loop_operand_type(
@@ -739,20 +739,59 @@ def _range_iterable_has_literal_bounds(iterable: str) -> bool:
 
 
 def _narrow_unsigned_range_loop_operand_type(
-    following_source: str, loop_var: str, vars_for_line: dict[str, str]
+    context: RuleContext, line: int, body_start: int, loop_var: str, vars_for_line: dict[str, str]
 ) -> str | None:
     candidate_types: set[str] = set()
+    supported_types: set[str] = set()
+    iterator = re.escape(loop_var)
+    comparison = r"(?:[<>]=?|==|!=)"
     for name, type_name in vars_for_line.items():
         normalized = normalize_type(type_name)
         if not _is_narrow_unsigned_integer_type(normalized):
             continue
-        name_ref = rf"(?:self\.)?{re.escape(name)}"
-        if re.search(
-            rf"\b(?:{re.escape(loop_var)}\s*(?:[<>]=?|==|!=)\s*{name_ref}|{name_ref}\s*(?:[<>]=?|==|!=)\s*{re.escape(loop_var)}|{name_ref}\s*[-+]\s*{re.escape(loop_var)}|{re.escape(loop_var)}\s*[-+]\s*{name_ref})\b",
-            following_source,
-        ):
+        escaped_name = re.escape(name)
+        name_ref = rf"(?:self\.)?{escaped_name}"
+        pattern = re.compile(
+            rf"\b(?:{iterator}\s*{comparison}\s*{name_ref}|{name_ref}\s*{comparison}\s*{iterator}"
+            rf"|{name_ref}\s*[-+]\s*{iterator}|{iterator}\s*[-+]\s*{name_ref})\b"
+        )
+        storage_type = context.facts.storage_vars.get(name)
+        excluded_spans: set[tuple[int, int]] = set()
+        if is_integer_type(storage_type) and normalize_type(storage_type or "") != normalized:
+            qualified = rf"self\.{escaped_name}"
+            pair = rf"{iterator}\s*{comparison}\s*{qualified}|{qualified}\s*{comparison}\s*{iterator}"
+            excluded_spans = _direct_range_comparisons(context, line, body_start, pair)
+        for match in pattern.finditer(context.source, body_start):
             candidate_types.add(normalized)
-    return next(iter(candidate_types)) if len(candidate_types) == 1 else None
+            if match.span() not in excluded_spans:
+                supported_types.add(normalized)
+                break
+    return next(iter(supported_types), None) if len(candidate_types) == 1 else None
+
+
+def _direct_range_comparisons(
+    context: RuleContext, line: int, body_start: int, pair: str
+) -> set[tuple[int, int]]:
+    source = context.source
+    lines = source.splitlines(keepends=True)
+    body_line = _next_significant_line(lines, line)
+    end_line = _block_end(lines, line, _line_indent(lines[line - 1]))
+    body_end = context.line_offsets[end_line] if end_line < len(context.line_offsets) else len(source)
+    header_end = context.line_offsets[line] if line < len(context.line_offsets) else len(source)
+    inline = source[body_start:header_end].partition("#")[0].strip()
+    if inline:
+        body_end = header_end
+        indent = r"[ \t]*"
+    elif body_line is not None and body_line < end_line:
+        indent = lines[body_line][:_line_indent(lines[body_line])]
+    else:
+        return set()
+    pattern = rf"^{indent}(?:assert|return|if|elif)[ \t]+({pair})[ \t]*(?=[#,:\r\n]|$)"
+    return {
+        (body_start + match.start(1), body_start + match.end(1))
+        for match in re.finditer(pattern, source[body_start:body_end], re.MULTILINE)
+        if span_is_code(context.code_mask, body_start + match.start(1), body_start + match.end(1))
+    }
 
 
 def _is_narrow_unsigned_integer_type(type_name: str) -> bool:
