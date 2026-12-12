@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -628,6 +630,61 @@ def f(_index: uint256):
     result = apply_rules(source, config())
 
     assert "range(_index, _index + convert(max_value(uint8), uint256), bound=255)" in result.source
+
+
+@pytest.mark.parametrize(
+    ("storage_type", "delta", "rewritten_delta", "bound"),
+    [
+        ("public(int128)", "3", "3", 3),
+        ("uint8", "max_value(uint8)", "max_value(uint8)", 255),
+        ("uint16", "(max_value(uint8) - 254)", "(convert(max_value(uint8), uint16) - 254)", 1),
+    ],
+)
+def test_range_uses_scalar_storage_type_over_shadowing_parameter(
+    config, storage_type: str, delta: str, rewritten_delta: str, bound: int
+) -> None:
+    source = f"""# @version 0.3.10
+start: {storage_type}
+
+@external
+def f(start: uint256):
+    for i in range(self.start, self.start + {delta}):
+        pass
+"""
+
+    result = apply_rules(source, config())
+
+    iterator_type = storage_type.removeprefix("public(").removesuffix(")")
+    assert f"for i: {iterator_type} in range(self.start, self.start + {rewritten_delta}, bound={bound}):" in result.source
+
+
+@pytest.mark.parametrize(
+    "start",
+    ["self.value(max_value(uint8))", "self.values[max_value(uint8)]", "self.items[max_value(uint8)].value"],
+)
+def test_range_preserves_max_value_inside_compound_storage_start(config, start: str) -> None:
+    source = f"""# @version 0.3.10
+struct Item:
+    value: uint256
+
+values: HashMap[uint8, uint256]
+items: HashMap[uint8, Item]
+
+@internal
+@view
+def value(key: uint8) -> uint256:
+    return self.values[key]
+
+@external
+@view
+def f():
+    for i in range({start}, {start} + 3):
+        pass
+"""
+
+    result = apply_rules(source, config())
+
+    assert f"for i: uint256 in range({start}, {start} + 3, bound=3):" in result.source
 
 
 def test_unsigned_range_bound_does_not_convert_existing_bound_keyword(config) -> None:

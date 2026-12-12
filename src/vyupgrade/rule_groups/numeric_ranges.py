@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from ..analysis import (
     SourceFacts,
     infer_expr_type,
+    infer_self_storage_type,
     is_integer_type,
     iterable_element_type,
     normalize_type,
@@ -269,7 +270,7 @@ def _unsigned_integer_expression(expr: str, vars_for_line: dict[str, str]) -> bo
 
 def _loop_var_type(iterable: str, vars_for_line: dict[str, str], facts: SourceFacts) -> str | None:
     if re.match(r"range\s*\(", iterable):
-        return _range_loop_var_type(iterable, vars_for_line)
+        return _range_loop_var_type(iterable, vars_for_line, facts)
     literal_type = _literal_list_element_type(iterable, vars_for_line, facts)
     if literal_type is not None:
         return literal_type
@@ -360,7 +361,7 @@ def _flag_or_enum_member_values(source: str) -> dict[str, dict[str, int]]:
     return values
 
 
-def _range_loop_var_type(iterable: str, vars_for_line: dict[str, str]) -> str:
+def _range_loop_var_type(iterable: str, vars_for_line: dict[str, str], facts: SourceFacts) -> str:
     match = re.match(r"range\s*\((.*)\)\s*$", iterable)
     if match is None:
         return "uint256"
@@ -372,12 +373,21 @@ def _range_loop_var_type(iterable: str, vars_for_line: dict[str, str]) -> str:
         return "uint256"
     if _leading_negative_expression(positional[0]):
         return "int256"
-    start_type = infer_expr_type(positional[0], vars_for_line)
-    if len(positional) > 1 and is_integer_type(start_type) and not _literal_integer(positional[0]):
+    start_type = _range_endpoint_type(positional[0], vars_for_line, facts)
+    if len(positional) == 1:
+        return start_type if is_integer_type(start_type) else "uint256"
+    if is_integer_type(start_type) and not _literal_integer(positional[0]):
         return start_type
-    bound = positional[1] if len(positional) > 1 else positional[0]
-    bound_type = infer_expr_type(bound, vars_for_line)
+    bound_type = _range_endpoint_type(positional[1], vars_for_line, facts)
     return bound_type if is_integer_type(bound_type) else "uint256"
+
+
+def _range_endpoint_type(
+    expr: str, vars_for_line: dict[str, str], facts: SourceFacts
+) -> str | None:
+    if is_integer_type(infer_self_storage_type(expr, facts)):
+        return infer_expr_type(expr, vars_for_line, facts)
+    return infer_expr_type(expr, vars_for_line)
 
 
 def _sentinel_range_bound(
@@ -629,8 +639,9 @@ def _range_bound(
         if not rule_context.is_enabled("VY071"):
             continue
         vars_for_line = facts.vars_at_line(line_number(source, match.start()))
+        start_type = _range_endpoint_type(args[0], vars_for_line, facts)
         for cast_edit, before, after in _range_stop_max_value_cast_edits(
-            args[0], arg_spans[1], open_index + 1, vars_for_line
+            start_type, arg_spans[1], open_index + 1
         ):
             edits.append(cast_edit)
             fixes.append(
@@ -656,12 +667,11 @@ def _range_bound(
 
 
 def _range_stop_max_value_cast_edits(
-    start: str,
+    start_type: str | None,
     stop_span: tuple[int, int, str],
     args_offset: int,
-    vars_for_line: dict[str, str],
 ) -> list[tuple[TextEdit, str, str]]:
-    start_type = normalize_type(infer_expr_type(start, vars_for_line) or "")
+    start_type = normalize_type(start_type or "")
     if not start_type.startswith("uint"):
         return []
     stop_start, _stop_end, stop = stop_span
