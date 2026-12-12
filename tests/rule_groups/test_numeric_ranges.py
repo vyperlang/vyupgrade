@@ -65,6 +65,9 @@ def f():
         "\n        assert i < self.limit",
         " assert self.limit > i",
         "\n        if i < self.limit:\n            pass",
+        "\n        ok: bool = i < self.limit",
+        "\n        assert (i < self.limit)",
+        "\n        x: uint256 = (\n            2\n    )\n        assert i < self.limit",
     ],
 )
 def test_literal_range_ignores_shadowing_parameter_for_storage_comparison(
@@ -81,6 +84,26 @@ def f(limit: uint8):
 
     result = apply_rules(source, config())
 
+    assert "for i: uint256 in range(300):" in result.source
+
+
+@pytest.mark.parametrize("separator", ["\f", "\u2028"])
+def test_literal_range_counts_only_vyper_line_boundaries(config, separator: str) -> None:
+    source = f"""# @version 0.3.10
+limit: uint256
+
+@external
+@view
+def f(limit: uint8):
+    for i in range(3):
+        checked: uint8 = i # a{separator}# b{separator}# c
+    for i in range(300):
+        assert i < self.limit
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY070"})))
+
+    assert "for i: uint8 in range(3):" in result.source
     assert "for i: uint256 in range(300):" in result.source
 
 

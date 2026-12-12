@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
+from tokenize import TokenInfo
 
 from ..analysis import (
     SourceFacts,
@@ -22,6 +24,7 @@ from ..source import (
     apply_edits,
     find_matching,
     line_number,
+    logical_statement_tokens,
     split_top_level_arg_spans,
     split_top_level_args,
     span_is_code,
@@ -30,6 +33,13 @@ from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
     is_unsigned_integer_type as _is_unsigned_integer_type,
 )
+
+
+_RANGE_COMPARISON_START = {
+    "(", "[", "{", ":", ",", ";", "=", "assert", "return", "if", "elif", "else", "not",
+    "and", "or", "+=", "-=", "*=", "/=", "//=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+}
+_RANGE_COMPARISON_END = {")", "]", "}", ":", ",", ";", "and", "or", "if", "else"}
 
 
 @dataclass(frozen=True)
@@ -772,26 +782,46 @@ def _narrow_unsigned_range_loop_operand_type(
 def _direct_range_comparisons(
     context: RuleContext, line: int, body_start: int, pair: str
 ) -> set[tuple[int, int]]:
-    source = context.source
-    lines = source.splitlines(keepends=True)
-    body_line = _next_significant_line(lines, line)
-    end_line = _block_end(lines, line, _line_indent(lines[line - 1]))
-    body_end = context.line_offsets[end_line] if end_line < len(context.line_offsets) else len(source)
-    header_end = context.line_offsets[line] if line < len(context.line_offsets) else len(source)
-    inline = source[body_start:header_end].partition("#")[0].strip()
-    if inline:
-        body_end = header_end
-        indent = r"[ \t]*"
-    elif body_line is not None and body_line < end_line:
-        indent = lines[body_line][:_line_indent(lines[body_line])]
-    else:
-        return set()
-    pattern = rf"^{indent}(?:assert|return|if|elif)[ \t]+({pair})[ \t]*(?=[#,:\r\n]|$)"
-    return {
-        (body_start + match.start(1), body_start + match.end(1))
-        for match in re.finditer(pattern, source[body_start:body_end], re.MULTILINE)
-        if span_is_code(context.code_mask, body_start + match.start(1), body_start + match.end(1))
-    }
+    comparison = re.compile(pair)
+    spans: set[tuple[int, int]] = set()
+    for statement in _range_suite_statements(context, line, body_start):
+        # A bare iterator, a comparison operator, and self.name take five tokens.
+        for index in range(len(statement) - 4):
+            if index and statement[index - 1].string not in _RANGE_COMPARISON_START:
+                continue
+            after = index + 5
+            if after < len(statement) and statement[after].string not in _RANGE_COMPARISON_END:
+                continue
+            start_line, start_column = statement[index].start
+            end_line, end_column = statement[after - 1].end
+            start = context.line_offsets[line + start_line - 2] + start_column
+            end = context.line_offsets[line + end_line - 2] + end_column
+            if comparison.fullmatch(context.source, start, end):
+                spans.add((start, end))
+    return spans
+
+
+def _range_suite_statements(
+    context: RuleContext, line: int, body_start: int
+) -> Iterator[list[TokenInfo]]:
+    offset = context.line_offsets[line - 1]
+    statements = logical_statement_tokens(context.source[offset:])
+    header = next(statements, None)
+    if header is None:
+        return
+    if header[-1].string != ":":
+        yield [token for token in header if token.start >= (1, body_start - offset)]
+        return
+    header_indent = _line_indent(header[0].line.expandtabs())
+    suite_indent = None
+    for statement in statements:
+        indent = _line_indent(statement[0].line.expandtabs())
+        if indent <= header_indent:
+            break
+        if suite_indent is None:
+            suite_indent = indent
+        if indent == suite_indent:
+            yield statement
 
 
 def _is_narrow_unsigned_integer_type(type_name: str) -> bool:
