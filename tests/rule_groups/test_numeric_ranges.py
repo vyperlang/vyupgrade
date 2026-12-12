@@ -65,6 +65,7 @@ def f():
         "\n        assert i < self.limit",
         " assert self.limit > i",
         "\n        if i < self.limit:\n            pass",
+        "\n        if i < self.limit: pass",
         "\n        ok: bool = i < self.limit",
         "\n        assert (i < self.limit)",
         "\n        x: uint256 = (\n            2\n    )\n        assert i < self.limit",
@@ -111,6 +112,10 @@ def f(limit: uint8):
     ("statement", "expected_type"),
     [
         ("assert i < limit", "uint8"),
+        ("if True: assert i < self.limit", "uint8"),
+        ("if True:\n            assert i < self.limit", "uint8"),
+        ('if len(":") == 1: assert i < self.limit', "uint8"),
+        ("assert i < self.same_width\n        assert i < self.limit", "uint8"),
         ("# assert i < self.limit\n        checked: uint8 = i", "uint8"),
         ("checked: uint8 = i\n\n@external\n@view\ndef g(i: uint256):\n    assert i < self.limit", "uint8"),
         ("assert i < self.limit\n\n@external\ndef g(i: uint16, other: uint16):\n    assert i < other", "uint256"),
@@ -120,6 +125,7 @@ def test_literal_range_preserves_other_original_peer_evidence(
     config, statement: str, expected_type: str
 ) -> None:
     source = f"""# @version 0.3.10
+same_width: uint8
 limit: uint256
 
 @external

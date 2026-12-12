@@ -824,7 +824,21 @@ def _range_suite_statements(
         if suite_indent is None:
             suite_indent = indent
         if indent == suite_indent:
-            yield statement
+            yield _without_nested_inline_suite(statement)
+
+
+def _without_nested_inline_suite(statement: list[TokenInfo]) -> list[TokenInfo]:
+    if statement[0].string not in {"if", "elif", "else", "for"}:
+        return statement
+    depth = 0
+    for index, token in enumerate(statement):
+        if token.string in {"(", "[", "{"}:
+            depth += 1
+        elif token.string in {")", "]", "}"}:
+            depth -= 1
+        elif token.string == ":" and depth == 0:
+            return statement[: index + 1]
+    return statement
 
 
 def _is_narrow_unsigned_integer_type(type_name: str) -> bool:
