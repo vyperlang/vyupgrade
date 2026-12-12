@@ -67,6 +67,121 @@ interface PayableReceiver:
     assert any(fix.rule == "VY123" for fix in result.fixes)
 
 
+@pytest.mark.parametrize("separator", ["\f", "\u2028"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_interface_default_function_preserves_comment_line(
+    config, separator: str, newline: str
+) -> None:
+    comment = f"# First{separator}second{separator}third"
+    interface = "interface Receiver:"
+    method = "    def ping() -> bool: view"
+    source = newline.join((comment, interface, "    def __default__(): payable", method))
+    selected = config(
+        source_version="0.3.10", target_version="0.5.0b1", select=frozenset({"VY123"})
+    )
+
+    result = apply_rules(source, selected)
+
+    assert result.source == newline.join((comment, interface, method))
+    assert [fix.line for fix in result.fixes] == [3]
+
+
+@pytest.mark.parametrize(
+    "default_method",
+    [
+        "    def __default__(): payable  # trailing (",
+        "    def __default__(): payable  # trailing\f(",
+        "    def __default__(): payable  # trailing\u2028(",
+        "    def __default__():\fpayable",
+        "    def __default__():\f(payable)",
+        "    def __default__(): (payable)  # old syntax: payable",
+        "    def __default__(): (\n        payable\n    )  # old syntax: payable",
+        "    def __default__() \\\n        : payable",
+        "    def __default__(\n        # comment (\n    ): payable",
+    ],
+)
+def test_interface_default_function_keeps_following_code(config, default_method: str) -> None:
+    prefix = "interface Receiver:\n"
+    following = "\\\n    def ping() -> bool: view\n\nowner: address\n"
+    source = f"{prefix}{default_method}\n{following}"
+    selected = config(source_version="0.3.10", select=frozenset({"VY123"}))
+
+    result = apply_rules(source, selected)
+
+    assert result.source == prefix + following
+    assert [fix.rule for fix in result.fixes] == ["VY123"]
+
+
+@pytest.mark.parametrize("prefix", ["", "\f", "    \f"])
+def test_interface_default_function_keeps_contract_default(config, prefix: str) -> None:
+    source = (
+        "interface Receiver:\n"
+        "    def ping() -> bool: view\n"
+        f"{prefix}def __default__():\n"
+        "    pass\n"
+    )
+    selected = config(source_version="0.3.10", select=frozenset({"VY123"}))
+
+    result = apply_rules(source, selected)
+
+    assert result.source == source
+    assert not result.fixes
+
+
+@pytest.mark.parametrize(
+    "default_method",
+    [
+        "    def __default__(): payable  #pragma optimize none\n",
+        "    def __default__(\n        # pragma optimize none\n    ): payable\n",
+    ],
+)
+def test_interface_default_function_keeps_non_version_pragma(config, default_method: str) -> None:
+    source = "interface Receiver:\n" + default_method + "    def ping() -> bool: view\n"
+    selected = config(source_version="0.3.10", select=frozenset({"VY123"}))
+
+    result = apply_rules(source, selected)
+
+    assert result.source == source
+    assert not result.fixes
+
+
+def test_interface_default_version_pragma_is_not_duplicated(config) -> None:
+    interface = "interface Receiver:\n"
+    method = "    def ping() -> bool: view\n"
+    source = interface + "    def __default__(): payable  # @version 0.3.10\n" + method
+    selected = config(
+        source_version="0.3.10", target_version="0.5.0b1", select=frozenset({"VY001", "VY123"})
+    )
+
+    result = apply_rules(source, selected)
+
+    assert result.source == "#pragma version 0.5.0b1\n" + interface + method
+
+
+@pytest.mark.parametrize(
+    ("tail", "following"),
+    [
+        ("((payable))", ""),
+        ("((payable))  # old: payable\n", "    def pong(): nonpayable\n"),
+        ("((payable))\n", "    def pong(): nonpayable\n"),
+        ("(\n        (payable)\n    )\n", "    def pong(): nonpayable\n"),
+    ],
+)
+def test_interface_default_function_removes_nested_mutability(
+    config, tail: str, following: str
+) -> None:
+    prefix = "interface Receiver:\n    def ping() -> bool: view\n"
+    source = prefix + "    def __default__(): " + tail + following
+    selected = config(
+        source_version="0.3.10", target_version="0.5.0b1", select=frozenset({"VY123"})
+    )
+
+    result = apply_rules(source, selected)
+
+    assert result.source == prefix + following
+    assert [fix.rule for fix in result.fixes] == ["VY123"]
+
+
 def test_interface_default_function_ignores_docstrings(config) -> None:
     source = '''#pragma version ^0.3.0
 """

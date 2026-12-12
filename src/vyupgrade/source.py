@@ -31,6 +31,12 @@ def line_offsets(source: str) -> list[int]:
     return [0, *(match.end() for match in re.finditer(r"\r\n|[\r\n]", source))]
 
 
+def source_lines(source: str) -> list[str]:
+    """Split at the same CR, LF and CRLF boundaries as line_offsets, keeping line endings."""
+    with io.StringIO(source, newline="") as stream:
+        return stream.readlines()
+
+
 def lone_cr_as_lf(source: str) -> str:
     """Spell Vyper's CR-only line breaks as LF, which tokenize requires.
 
