@@ -888,7 +888,7 @@ def read_symbol() -> String[{read_bound}]:
     ).read_text(encoding="utf-8")
 
 
-def test_standalone_interface_receives_target_validation(tmp_path: Path) -> None:
+def test_standalone_interface_attests_migrated_bytes(tmp_path: Path) -> None:
     interface = tmp_path / "IToken.vyi"
     interface.write_text(
         """# @version 0.3.10
@@ -898,16 +898,26 @@ def balanceOf(owner: address) -> uint256: ...
 """,
         encoding="utf-8",
     )
+    original = interface.read_bytes()
     report = tmp_path / "report.json"
 
-    code = main([str(interface), "--check", "--report-json", str(report)])
+    code = main([str(interface), "--write", "--report-json", str(report)])
 
-    assert code == 1
-    file = json.loads(report.read_text())["files"][0]
-    assert file["validation"]["source_compile"] == "skipped"
-    assert file["validation"]["source_unavailable_artifacts"] == []
-    assert file["validation"]["target_compile"] == "passed"
-    assert file["validation"]["decision"]["status"] == "passed"
+    assert code == 0
+    candidate = interface.read_bytes()
+    assert candidate != original
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    assert validation["source_compile"] == "skipped"
+    assert validation["source_unavailable_artifacts"] == []
+    assert validation["target_compile"] == "passed"
+    assert validation["decision"]["status"] == "passed"
+    attestation = validation["target_attestation"]
+    assert attestation["compiler_started"] is True
+    assert attestation["exit_status"] == {"code": 0, "signal": None}
+    assert attestation["validated_source_set"] == [{
+        "path": str(interface.resolve()),
+        "sha256": hashlib.sha256(candidate).hexdigest(),
+    }]
 
 
 def test_invalid_standalone_interface_is_not_written(tmp_path: Path) -> None:
@@ -920,9 +930,12 @@ def test_invalid_standalone_interface_is_not_written(tmp_path: Path) -> None:
 
     assert code == 2
     assert interface.read_text(encoding="utf-8") == original
-    file = json.loads(report.read_text())["files"][0]
-    assert file["validation"]["target_compile"] == "failed"
-    assert file["validation"]["decision"]["status"] == "blocked"
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    assert validation["target_compile"] == "failed"
+    assert validation["decision"]["status"] == "blocked"
+    attestation = validation["target_attestation"]
+    assert attestation["compiler_started"] is True
+    assert attestation["exit_status"] == {"code": 1, "signal": None}
 
 
 def test_target_validation_does_not_normalize_selected_candidate(tmp_path: Path) -> None:

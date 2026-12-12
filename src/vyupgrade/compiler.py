@@ -568,6 +568,7 @@ def _compile_target_interface(
                 f"#pragma version {config.target_version}\n"
                 f"import {interface_path.stem} as InterfaceUnderTest\n"
             )
+        interface_identity = _content_identity(environment_path, content_path=interface_path)
         result = _run_compile(
             command,
             harness_path,
@@ -576,6 +577,8 @@ def _compile_target_interface(
             suppress_warnings=suppress_warnings,
             environment_path=environment_path,
         )
+        if result.compiler_started:
+            result = replace(result, validated_sources=(interface_identity,))
         return _restore_compile_error_paths(
             result, {environment_path.resolve(): interface_path}, environment_path
         )
