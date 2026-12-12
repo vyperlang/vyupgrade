@@ -751,8 +751,7 @@ def _range_iterable_has_literal_bounds(iterable: str) -> bool:
 def _narrow_unsigned_range_loop_operand_type(
     context: RuleContext, line: int, body_start: int, loop_var: str, vars_for_line: dict[str, str]
 ) -> str | None:
-    candidate_types: set[str] = set()
-    supported_types: set[str] = set()
+    support_by_type: dict[str, bool] = {}
     iterator = re.escape(loop_var)
     comparison = r"(?:[<>]=?|==|!=)"
     for name, type_name in vars_for_line.items():
@@ -772,11 +771,15 @@ def _narrow_unsigned_range_loop_operand_type(
             pair = rf"{iterator}\s*{comparison}\s*{qualified}|{qualified}\s*{comparison}\s*{iterator}"
             excluded_spans = _direct_range_comparisons(context, line, body_start, pair)
         for match in pattern.finditer(context.source, body_start):
-            candidate_types.add(normalized)
-            if match.span() not in excluded_spans:
-                supported_types.add(normalized)
-                break
-    return next(iter(supported_types), None) if len(candidate_types) == 1 else None
+            if match.span() in excluded_spans:
+                support_by_type.setdefault(normalized, False)
+                continue
+            support_by_type[normalized] = True
+            break
+    if len(support_by_type) != 1:
+        return None
+    candidate, has_support = next(iter(support_by_type.items()))
+    return candidate if has_support else None
 
 
 def _direct_range_comparisons(
