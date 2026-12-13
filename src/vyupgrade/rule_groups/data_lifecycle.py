@@ -911,12 +911,15 @@ def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], l
 
 def _named_lock_key(expression: str) -> str | None:
     try:
-        node = ast.parse(f"({expression}\n)", mode="eval").body
+        statements = ast.parse(f"@{expression}\ndef _(): pass").body
     except (SyntaxError, ValueError):
         return None
-    match node:
-        case ast.Call(func=ast.Name(id="nonreentrant"), args=[ast.Constant(value=str() as key)]):
-            return key
+    match statements:
+        case [ast.FunctionDef(decorator_list=[
+            ast.Call(func=ast.Name(id="nonreentrant"), args=[ast.Constant(value=str() as key)])
+        ])]:
+            # Legacy compilers that accept an empty key emit no lock for it.
+            return key or None
     return None
 
 

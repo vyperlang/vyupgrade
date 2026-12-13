@@ -641,6 +641,11 @@ def test_multiple_named_reentrancy_locks_are_kept_by_default(config) -> None:
             id="multiline",
         ),
         pytest.param('@nonreentrant("{key}", unused=1)', "", id="ignored-keyword"),
+        pytest.param(
+            "@" + "(" * 199 + 'nonreentrant("{key}")' + ")" * 199,
+            "",
+            id="parser-nesting-limit",
+        ),
     ],
 )
 def test_named_reentrancy_lock_spelling(config, decorator: str, comments: str) -> None:
@@ -666,6 +671,18 @@ def test_equivalent_escaped_named_reentrancy_locks_are_rewritten(config) -> None
 
     assert [(diag.rule, diag.line) for diag in result.diagnostics] == [("VY090", 2), ("VY090", 7)]
     assert [fix.rule for fix in result.fixes] == ["VY090", "VY090"]
+
+
+def test_empty_named_reentrancy_key_is_not_a_lock(config) -> None:
+    source = MULTI_LOCK_SOURCE.replace("0.3.10", "0.3.9").replace(
+        'nonreentrant("a")', 'nonreentrant("")'
+    )
+    selected = config(select=frozenset({"VYD002", "VY090"}))
+
+    result = apply_rules(source, selected)
+
+    assert [(diag.rule, diag.line) for diag in result.diagnostics] == [("VY090", 7)]
+    assert result.source == source.replace('@nonreentrant("b")', "@nonreentrant")
 
 
 def test_multiple_named_reentrancy_locks_are_merged_with_aggressive(config) -> None:
