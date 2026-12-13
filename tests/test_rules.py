@@ -274,13 +274,19 @@ def __init__():
 def test_constructor_nonreentrant_is_removed_before_deploy_rewrite(
     config, decorator: str, retained: str, other_lock: bool,
 ) -> None:
-    source = f"# @version 0.2.15\n@external\n{decorator}\ndef __init__():\n    pass\n"
+    source = (
+        f"# @version 0.2.15\n@external  # visibility note\n{decorator}  # lock note\n"
+        "def __init__():\n    pass\n"
+    )
     ordinary = '\n@external\n@nonreentrant("other")\ndef f():\n    pass\n' if other_lock else ""
     selected = config(target_version="0.4.3")
 
     result = apply_rules(source + ordinary, selected)
 
-    expected = f"#pragma version 0.4.3\n@deploy\n{retained}def __init__():\n    pass\n"
+    expected = (
+        f"#pragma version 0.4.3\n@deploy\n# visibility note\n{retained}# lock note\n"
+        "def __init__():\n    pass\n"
+    )
     assert result.source == expected + ordinary.replace('@nonreentrant("other")', "@nonreentrant")
     assert {fix.rule for fix in result.fixes} >= {"VY002", "VY210"}
     assert "VYD002" not in {diagnostic.rule for diagnostic in result.diagnostics}
