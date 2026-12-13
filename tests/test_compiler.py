@@ -1,6 +1,7 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from json import loads
 
 import subprocess
 import threading
@@ -834,6 +835,32 @@ def test_explicit_version_probe_uses_the_compile_deadline(tmp_path, monkeypatch)
     assert budgets == [20.0, 10.0]
 
 
+def test_expired_explicit_version_probe_reports_timeout_without_compiling(tmp_path, monkeypatch) -> None:
+    executable = tmp_path / "vyper"
+    executable.touch()
+    result = tmp_path / "result.json"
+
+    def run(command: list[str], *, timeout: float, **_kwargs) -> subprocess.CompletedProcess[str]:
+        assert command == [str(executable), "--version"]
+        assert timeout == 20.0
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(compiler_runner, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(compiler_runner.subprocess, "run", run)
+    monkeypatch.setattr(
+        compiler_runner.sys,
+        "argv",
+        ["compiler_runner.py", str(result), "20", "explicit", "", str(executable)],
+    )
+
+    compiler_runner.main()
+
+    response = loads(result.read_text())
+    assert response["failure_origin"] == "timeout"
+    assert response["completion_status"] == "timed-out"
+    assert response["compiler_started"] is False
+
+
 def test_explicit_compiler_version_is_reused_until_the_executable_changes(tmp_path, monkeypatch) -> None:
     contract = _isolated_contract(tmp_path, monkeypatch)
     executable = tmp_path / "vyper"
@@ -865,7 +892,10 @@ def test_explicit_compiler_version_is_reused_until_the_executable_changes(tmp_pa
         install("0.4.3")
         assert compile_explicit(source=False).resolved_compiler == "0.4.3"
 
-    assert probes.read_text().splitlines() == ["0.4.1", "0.4.3"]
+    with compiler.compiler_version_cache():
+        assert compile_explicit(source=False).resolved_compiler == "0.4.3"
+
+    assert probes.read_text().splitlines() == ["0.4.1", "0.4.3", "0.4.3"]
 
 
 def test_duplicate_uv_provisioning_waits_and_coalesces(tmp_path, monkeypatch) -> None:
