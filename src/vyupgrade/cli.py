@@ -360,7 +360,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-python")
     parser.add_argument("--compiler-search-paths", nargs="*", default=[])
     parser.add_argument(
-        "--compiler-workers", type=int, default=1, help="parallel original-source compiles (default 1)"
+        "--compiler-workers",
+        type=int,
+        default=Config.compiler_workers,
+        help="parallel original-source compiles (default %(default)s)",
     )
     parser.add_argument(
         "--compiler-timeout",

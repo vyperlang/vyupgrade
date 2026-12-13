@@ -564,7 +564,11 @@ def _canonical_json(value: str | None) -> str | None:
 
 
 def _file_identity(path: Path) -> dict[str, str]:
-    return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {"path": str(path), "sha256": digest.hexdigest()}
 
 
 def _compiler_coherence_error(version: str, raw_evidence: str) -> str | None:
