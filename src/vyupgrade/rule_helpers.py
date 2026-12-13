@@ -220,16 +220,15 @@ class Decorator:
                 return f"@{name}"
         return None
 
-    def comments(self, *, trailing: str = "") -> Iterator[str]:
-        text = self.text + trailing
-        if "#" not in text:
+    def comments(self) -> Iterator[str]:
+        if "#" not in self.text:
             return
-        offsets = line_offsets(text)
-        tokens = tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(text)).readline)
+        offsets = line_offsets(self.text)
+        tokens = tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(self.text)).readline)
         for token in tokens:
             if token.type == tokenize.COMMENT:
                 row, column = token.start
-                yield text[offsets[row - 1] + column:offsets[row]]
+                yield self.text[offsets[row - 1] + column:offsets[row]]
 
 
 def remove_constructor_decorators(
@@ -269,10 +268,11 @@ def remove_constructor_decorators(
             start = offsets[decorator.line - 1]
             end = offsets[decorator.last_line]
             before = source[start:end].rstrip("\n")
-            trailing = source[decorator.start + len(decorator.text):end]
-            after = "".join(
-                decorator.indent + comment for comment in decorator.comments(trailing=trailing)
-            )
+            comments = list(decorator.comments())
+            trailing = source[decorator.start + len(decorator.text):end].lstrip()
+            if trailing.startswith("#"):
+                comments.append(trailing)
+            after = "".join(decorator.indent + comment for comment in comments)
             edits.append(TextEdit(start, end, after))
             fixes.append(Fix(rule, decorator.line, message, before, after))
         decorators.clear()

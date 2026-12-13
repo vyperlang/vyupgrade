@@ -268,6 +268,11 @@ def __init__():
             "# keep the comment\n",
             id="multiline",
         ),
+        pytest.param(
+            '@nonreentrant(\n    "lock"  # keep the comment\n) \\\n',
+            "# keep the comment\n",
+            id="continued",
+        ),
     ],
 )
 @pytest.mark.parametrize("other_lock", [False, True])
@@ -275,7 +280,7 @@ def test_constructor_nonreentrant_is_removed_before_deploy_rewrite(
     config, decorator: str, retained: str, other_lock: bool,
 ) -> None:
     source = (
-        f"# @version 0.2.15\n@external  # visibility note\n{decorator}  # lock note\n"
+        f"# @version 0.2.15\n@external  # visibility note\n{decorator}# lock note\n"
         "def __init__():\n    pass\n"
     )
     ordinary = '\n@external\n@nonreentrant("other")\ndef f():\n    pass\n' if other_lock else ""
