@@ -95,7 +95,7 @@ _COMPILER_ENVIRONMENTS = tempfile.TemporaryDirectory(
 _COMPILER_ENVIRONMENT_ROOT = Path(_COMPILER_ENVIRONMENTS.name)
 _PROVISIONED_ENVIRONMENTS: set[str] = set()
 _PROVISIONING_LOCKS: dict[str, threading.Lock] = {}
-_PROVISIONING_LOCKS_LOCK = threading.Lock()
+_PROVISIONING_LOCKS_LOCK = threading.RLock()
 _PROVISIONING_NAMESPACES: dict[int, str] = {}
 
 _MARKER_ENVIRONMENT_SCRIPT = """
@@ -163,7 +163,13 @@ class CompilerAdapterInvocation:
 
 @dataclass(frozen=True, eq=False)
 class CompilerHooks:
-    """Optional execution hooks for Python callers."""
+    """Optional execution hooks for Python callers.
+
+    Parallel original-source compiles can call both hooks on multiple threads.
+    Provisioning is serialized for a given environment, and its steps are
+    iterated on the calling thread. Different environments and adapter launches
+    can overlap, so callers must synchronize any state shared across invocations.
+    """
 
     provisioning_steps: Callable[[Path, list[list[str]]], Iterable[Sequence[str]]] | None = None
     run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None
@@ -175,8 +181,13 @@ class CompilerHooks:
             if namespace is None:
                 namespace = uuid4().hex
                 _PROVISIONING_NAMESPACES[identity] = namespace
-                finalize(self, _PROVISIONING_NAMESPACES.pop, identity, None)
+                finalize(self, self._drop_provisioning_namespace, identity)
             return namespace
+
+    @staticmethod
+    def _drop_provisioning_namespace(identity: int) -> None:
+        with _PROVISIONING_LOCKS_LOCK:
+            _PROVISIONING_NAMESPACES.pop(identity, None)
 
 
 @dataclass
