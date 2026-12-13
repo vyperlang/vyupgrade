@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -54,6 +56,56 @@ def test_bounded_request_preserves_cli_compiler_selection(tmp_path: Path) -> Non
         SourceCompileAttempt("0.4.0", ">0.3.10", "0.4.0"),
     )
     assert explicit.source_attempts == (SourceCompileAttempt(">0.3.10", ">0.3.10"),)
+
+
+def test_parallel_compile_preserves_request_order_and_refusals(monkeypatch, tmp_path: Path) -> None:
+    first = tmp_path / "First.vy"
+    second = tmp_path / "Second.vy"
+    second_finished = Event()
+
+    def compile_source(path: Path, _config: Config, _version: str | None) -> CompileResult:
+        if path == first:
+            assert second_finished.wait(5)
+            return CompileResult("failed", stderr="original compiler refused input")
+        second_finished.set()
+        return CompileResult("passed", artifacts=SOURCE_ARTIFACTS)
+
+    monkeypatch.setattr(engine, "compile_source_file", compile_source)
+    monkeypatch.setattr(engine, "apply_rules", _unchanged_rewrite)
+
+    batch = engine.prepare_migrations(
+        (_request(first), _request(second)), _config(tmp_path, compiler_workers=2)
+    )
+
+    assert [(item.path, item.source_compile.status) for item in batch.files] == [
+        (first, "failed"),
+        (second, "passed"),
+    ]
+
+
+def test_parallel_compile_cancels_queued_work_on_an_unexpected_error(monkeypatch, tmp_path: Path) -> None:
+    futures = [Future(), Future(), Future()]
+    futures[1].set_exception(RuntimeError("compiler hook broke"))
+    pending = iter(futures)
+
+    class Executor:
+        def __init__(self, *, max_workers: int) -> None:
+            assert max_workers == 2
+
+        def submit(self, *_args):
+            return next(pending)
+
+        def shutdown(self, *, cancel_futures: bool) -> None:
+            if cancel_futures:
+                for future in futures:
+                    future.cancel()
+
+    monkeypatch.setattr(engine, "ThreadPoolExecutor", Executor)
+    requests = tuple(_request(tmp_path / f"Contract{index}.vy") for index in range(3))
+    with pytest.raises(RuntimeError, match="compiler hook broke"):
+        engine.prepare_migrations(requests, _config(tmp_path, compiler_workers=2))
+
+    assert futures[2].cancelled()
 
 
 def test_prepare_uses_first_passing_retry_and_its_rule_version(monkeypatch, tmp_path: Path) -> None:

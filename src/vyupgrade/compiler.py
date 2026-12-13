@@ -14,6 +14,7 @@ import tomllib
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field as dataclass_field, replace
 from functools import cache
 from itertools import pairwise
@@ -29,6 +30,7 @@ from uv import find_uv_bin
 
 from .ast_facts import compiler_source_sha256, iter_nodes
 from .compiler_runner import (
+    EXPLICIT_IDENTITY_ARGUMENT,
     INTERFACE_AST_FORMAT,
     SOURCE_EVIDENCE_FORMATS,
     SOURCE_VALIDATION_ARGUMENT,
@@ -95,6 +97,51 @@ _COMPILER_ENVIRONMENT_ROOT = Path(_COMPILER_ENVIRONMENTS.name)
 _PROVISIONED_ENVIRONMENTS: set[str] = set()
 _PROVISIONING_LOCKS: dict[str, threading.Lock] = {}
 _PROVISIONING_LOCKS_LOCK = threading.Lock()
+
+
+@dataclass(frozen=True)
+class _CompilerLocation:
+    command: str
+    cwd: Path
+    path: str | None
+
+
+class _ExplicitCompilerVersions:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._versions: dict[_CompilerLocation, ResolvedCompiler] = {}
+
+    def read(self, location: _CompilerLocation) -> tuple[str, ...]:
+        with self._lock:
+            identity = self._versions.get(location)
+        if identity is None:
+            return ()
+        return (
+            EXPLICIT_IDENTITY_ARGUMENT,
+            identity.executable.path,
+            identity.executable.sha256,
+            identity.version,
+        )
+
+    def remember(self, location: _CompilerLocation, identity: ResolvedCompiler) -> None:
+        with self._lock:
+            self._versions[location] = identity
+
+
+_EXPLICIT_COMPILER_VERSIONS: ContextVar[_ExplicitCompilerVersions | None] = ContextVar(
+    "_EXPLICIT_COMPILER_VERSIONS", default=None
+)
+
+
+@contextmanager
+def compiler_version_cache() -> Iterator[None]:
+    """Share explicit compiler version evidence within one compile batch."""
+    token = _EXPLICIT_COMPILER_VERSIONS.set(_ExplicitCompilerVersions())
+    try:
+        yield
+    finally:
+        _EXPLICIT_COMPILER_VERSIONS.reset(token)
+
 
 _MARKER_ENVIRONMENT_SCRIPT = """
 import json
@@ -2240,8 +2287,9 @@ def _provision_environment(
             f"compiler environment provisioning timed out after {network_timeout:g} seconds"
         )
     try:
-        if key in _PROVISIONED_ENVIRONMENTS:
-            return adapter_python
+        with _PROVISIONING_LOCKS_LOCK:
+            if key in _PROVISIONED_ENVIRONMENTS:
+                return adapter_python
         environment.parent.mkdir(parents=True, exist_ok=True)
         variables = _environment_variables(environment)
         for provision_command in _environment_provisioning_commands(command, environment):
@@ -2272,7 +2320,8 @@ def _provision_environment(
                 raise ProjectEnvironmentError(
                     f"could not provision compiler environment: {detail}"
                 )
-        _PROVISIONED_ENVIRONMENTS.add(key)
+        with _PROVISIONING_LOCKS_LOCK:
+            _PROVISIONED_ENVIRONMENTS.add(key)
         return adapter_python
     finally:
         lock.release()
@@ -2407,6 +2456,20 @@ def _run_compiler_adapter(
     cwd: Path | None,
     adapter_python: Path | None,
 ) -> _CompilerProcess:
+    adapter_environment = (
+        _environment_variables(adapter_python.parent.parent) if adapter_python is not None else None
+    )
+    runner_command = _compiler_runner_command(command)
+    versions = None if managed_compiler else _EXPLICIT_COMPILER_VERSIONS.get()
+    location = None
+    hint = ()
+    if versions is not None:
+        location = _CompilerLocation(
+            runner_command[0],
+            cwd or Path.cwd(),
+            (os.environ if adapter_environment is None else adapter_environment).get("PATH"),
+        )
+        hint = versions.read(location)
     result_file = tempfile.NamedTemporaryFile(
         prefix="vyupgrade-compiler-result-",
         suffix=".json",
@@ -2422,13 +2485,14 @@ def _run_compiler_adapter(
         f"{compiler_timeout:g}",
         "managed" if managed_compiler else "explicit",
         coherence_spec or "",
+        *hint,
         *((SOURCE_VALIDATION_ARGUMENT,) if source_compiler else ()),
         *(
             ("--source-evidence", ",".join(requested_evidence))
             if managed_compiler and requested_evidence
             else ()
         ),
-        *_compiler_runner_command(command),
+        *runner_command,
     ]
     try:
         try:
@@ -2437,11 +2501,7 @@ def _run_compiler_adapter(
                 cwd=cwd,
                 capture_output=True,
                 text=True,
-                env=(
-                    _environment_variables(adapter_python.parent.parent)
-                    if adapter_python is not None
-                    else None
-                ),
+                env=adapter_environment,
                 timeout=compiler_timeout + ADAPTER_TIMEOUT_GRACE_SECONDS,
             )
         except subprocess.TimeoutExpired:
@@ -2493,13 +2553,16 @@ def _run_compiler_adapter(
                     -process.returncode if signaled else None,
                 ),
             )
-        return _compiler_process_from_payload(
+        compiled = _compiler_process_from_payload(
             command,
             context,
             payload,
             compiler_authority=compiler_authority,
             compiler_declarations=compiler_declarations,
         )
+        if versions is not None and location is not None and compiled.compiler_identity is not None:
+            versions.remember(location, compiled.compiler_identity)
+        return compiled
     finally:
         result_path.unlink(missing_ok=True)
 

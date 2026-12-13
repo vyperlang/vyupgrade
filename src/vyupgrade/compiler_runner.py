@@ -15,11 +15,13 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from time import monotonic
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
 _MANAGED_WORKER_ARGUMENT = "--managed-compiler-worker"
 SOURCE_VALIDATION_ARGUMENT = "--source-validation"
+EXPLICIT_IDENTITY_ARGUMENT = "--explicit-compiler-identity"
 INTERFACE_AST_FORMAT = "interface_ast_v1"
 SOURCE_EVIDENCE_FORMATS = {
     "0.3.10": "external_calls_v1",
@@ -34,6 +36,10 @@ def main() -> None:
         _managed_compiler_worker(sys.argv[3:], sys.argv[2] or None)
         return
     result_path, timeout, managed_value, coherence, *command = sys.argv[1:]
+    explicit_identity = ()
+    if command[:1] == [EXPLICIT_IDENTITY_ARGUMENT]:
+        explicit_identity = tuple(command[1:4])
+        command = command[4:]
     source_validation = command[:1] == [SOURCE_VALIDATION_ARGUMENT]
     if source_validation:
         command = command[1:]
@@ -44,8 +50,12 @@ def main() -> None:
     destination = Path(result_path)
     managed = managed_value == "managed"
     _write_result(destination, {"state": "started"})
+    budget = float(timeout)
+    deadline = monotonic() + budget
     try:
-        resolved_compiler, compiler_identity = _resolved_compiler(command, managed)
+        resolved_compiler, compiler_identity = _resolved_compiler(
+            command, managed, deadline, explicit_identity
+        )
         packages = _resolved_packages()
     except OSError as exc:
         _write_result(
@@ -57,7 +67,17 @@ def main() -> None:
             ),
         )
         return
-    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+    except subprocess.TimeoutExpired:
+        _write_result(
+            destination,
+            _failure_payload(
+                origin="timeout",
+                completion_status="timed-out",
+                error=f"compiler version query timed out after {timeout} seconds",
+            ),
+        )
+        return
+    except RuntimeError as exc:
         _write_result(
             destination,
             _failure_payload(
@@ -89,13 +109,16 @@ def main() -> None:
     if source_validation:
         command = source_validation_command(command, resolved_compiler)
     capability = SOURCE_EVIDENCE_FORMATS.get(resolved_compiler)
+    remaining = budget if managed else deadline - monotonic()
     try:
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(command, budget)
         process = (
             _run_managed_compiler(
-                command, float(timeout), capability if capability in requested else None
+                command, remaining, capability if capability in requested else None
             )
             if managed and command and command[0] == "vyper"
-            else _run_explicit_compiler(command, float(timeout))
+            else _run_explicit_compiler(command, remaining)
         )
     except subprocess.TimeoutExpired as exc:
         _write_result(
@@ -103,7 +126,7 @@ def main() -> None:
             _failure_payload(
                 origin="timeout",
                 completion_status="timed-out",
-                compiler_started=True,
+                compiler_started=remaining > 0,
                 stdout=_timeout_text(exc.stdout),
                 stderr=_timeout_text(exc.stderr),
                 error=f"compiler timed out after {timeout} seconds",
@@ -435,35 +458,40 @@ def _run_explicit_compiler(command: list[str], timeout: float) -> dict[str, obje
     }
 
 
-def _resolved_compiler(command: list[str], managed: bool) -> tuple[str, dict[str, object]]:
+def _resolved_compiler(
+    command: list[str], managed: bool, deadline: float, explicit_identity: tuple[str, ...]
+) -> tuple[str, dict[str, object]]:
     if managed:
         version = importlib.metadata.version("vyper")
+        executable = _managed_executable_identity("vyper")
+        artifact = _compiler_artifact_identity()
     else:
-        process = subprocess.run(
-            [command[0], "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
+        executable = _file_identity(_resolved_executable(command[0]))
+        version = (
+            explicit_identity[2]
+            if explicit_identity[:2] == (executable["path"], executable["sha256"])
+            else _explicit_compiler_version(command[0], deadline)
         )
-        if process.returncode != 0:
-            raise RuntimeError(
-                process.stderr.strip() or process.stdout.strip() or "version query failed"
-            )
-        match = _VERSION_PATTERN.search(process.stdout)
-        if match is None:
-            raise RuntimeError("version query returned no version")
-        version = match.group(0)
-    executable = (
-        _managed_executable_identity("vyper")
-        if managed
-        else _file_identity(_resolved_executable(command[0]))
-    )
-    artifact = _compiler_artifact_identity() if managed else executable
+        artifact = executable
     return version, {
         "version": version,
         "executable": executable,
         "artifact": artifact,
     }
+
+
+def _explicit_compiler_version(executable: str, deadline: float) -> str:
+    command = [executable, "--version"]
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+    process = subprocess.run(command, capture_output=True, text=True, timeout=remaining)
+    if process.returncode != 0:
+        raise RuntimeError(process.stderr.strip() or process.stdout.strip() or "version query failed")
+    match = _VERSION_PATTERN.search(process.stdout)
+    if match is None:
+        raise RuntimeError("version query returned no version")
+    return match.group(0)
 
 
 def _resolved_executable(command: str) -> Path:

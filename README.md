@@ -148,6 +148,7 @@ stderr; environment-manager or adapter diagnostics remain separate.
 - `--source-vyper` / `--target-vyper` — pin the exact compiler version for each side.
 - `--source-python` / `--target-python` — pin the Python interpreter for each compiler subprocess.
 - `--compiler-search-paths` — extra import search paths for the compiler.
+- `--compiler-workers N` — compile up to N original sources concurrently (default 1). Target validation is serial.
 - `--compiler-timeout SECONDS` — time budget for each compile, measured after its environment is provisioned (default `120`).
 - `--network-timeout SECONDS` — time budget for provisioning each compiler environment: interpreter selection, downloads, and installs (default `300`). Raise it on slow or cold CI hosts.
 - `--allow-unvalidated-source` — write despite a failed source compile or unavailable source artifacts.

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from .compiler import (
     _entry_closure,
     resolve_import_closure,
     compare_validation_artifacts,
+    compiler_version_cache,
     compile_source_ast,
     compile_source_file,
     compile_target_source,
@@ -154,6 +157,7 @@ def bounded_migration_request(
     )
 
 
+@compiler_version_cache()
 def prepare_migrations(
     requests: Iterable[MigrationRequest], config: Config, *, snapshot: ImportClosure | None = None
 ) -> MigrationBatch:
@@ -177,8 +181,9 @@ def prepare_migrations(
             for path, content in snapshot.contents.items()
         )
     compilations = []
-    for request in request_list:
-        attempt, source_compile = _compile_source(request, config)
+    for request, (attempt, source_compile) in zip(
+        request_list, _compile_sources(request_list, config), strict=True
+    ):
         source_version = attempt.rule_version if attempt is not None else request.source_version
         compilations.append((request, attempt, source_version, source_compile))
     wildcard_plans = {}
@@ -331,6 +336,7 @@ def _target_scopes(
         yield files, generated, sources, scope
 
 
+@compiler_version_cache()
 def validate_migrations(
     batch: MigrationBatch,
     config: Config,
@@ -508,6 +514,25 @@ def _check_shared_target(
         raise OverlayLayoutConflictError(
             f"cannot export a shared closure for {path}: validation artifacts differ from the isolated project compile"
         )
+
+
+def _compile_sources(
+    requests: tuple[MigrationRequest, ...], config: Config
+) -> list[tuple[SourceCompileAttempt | None, CompileResult]]:
+    workers = min(config.compiler_workers, len(requests))
+    if workers <= 1:
+        return [_compile_source(request, config) for request in requests]
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        futures = [
+            pool.submit(copy_context().run, _compile_source, request, config)
+            for request in requests
+        ]
+        for future in as_completed(futures):
+            future.result()
+        return [future.result() for future in futures]
+    finally:
+        pool.shutdown(cancel_futures=True)
 
 
 def _compile_source(
