@@ -2523,7 +2523,7 @@ time.sleep(5)
             paths=(contract,),
             target_version="0.4.3",
             source_vyper=str(executable),
-            compiler_timeout=0.05,
+            compiler_timeout=2,
         ),
         "0.4.1",
     )

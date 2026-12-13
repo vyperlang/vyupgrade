@@ -1,6 +1,7 @@
 from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from json import loads
 
 import subprocess
 import threading
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from vyupgrade import compiler, compiler_runner
 from vyupgrade.compiler import (
     ARCHIVE_TARGET_FLOOR,
     CompileResult,
@@ -742,9 +744,27 @@ def test_uv_environment_is_reused_by_the_adapter(tmp_path, monkeypatch) -> None:
 
 def test_unrelated_uv_environments_provision_concurrently(tmp_path, monkeypatch) -> None:
     contract = _isolated_contract(tmp_path, monkeypatch)
-    context = DependencyContext(mode="isolated")
+    manifest = contract.with_name("pyproject.toml")
+    manifest.write_text('[project]\nname = "mixed-compilers"\nversion = "0.1"\n')
+    context = DependencyContext(mode="project", project_root=str(tmp_path))
+    registry_lock = threading.Lock()
+
+    class LockCheckedEnvironments(set[str]):
+        def __contains__(self, key: object) -> bool:
+            assert registry_lock.locked()
+            return super().__contains__(key)
+
+        def add(self, key: str) -> None:
+            assert registry_lock.locked()
+            super().add(key)
+
+    environments = LockCheckedEnvironments()
+    monkeypatch.setattr(compiler, "_PROVISIONED_ENVIRONMENTS", environments)
+    monkeypatch.setattr(compiler, "_PROVISIONING_LOCKS_LOCK", registry_lock)
     first_command = _managed_command(contract, "0.4.1")
     second_command = _managed_command(contract, "0.4.3")
+    for command in (first_command, second_command):
+        command[2:3] = ["--project", str(tmp_path)]
     first_environment = (
         tmp_path / "environments" / _compiler_environment_key(first_command, context)
     )
@@ -788,6 +808,94 @@ def test_unrelated_uv_environments_provision_concurrently(tmp_path, monkeypatch)
         finally:
             release_first.set()
         first.result(timeout=5)
+    assert len(environments) == 2
+
+
+def test_explicit_version_probe_uses_the_compile_deadline(tmp_path, monkeypatch) -> None:
+    executable = tmp_path / "vyper"
+    executable.touch()
+    result = tmp_path / "result.json"
+    times = iter((100.0, 100.0, 110.0))
+    budgets: list[float] = []
+
+    def run(command: list[str], *, timeout: float, **_kwargs) -> subprocess.CompletedProcess[str]:
+        budgets.append(timeout)
+        return subprocess.CompletedProcess(command, 0, stdout="0.4.3", stderr="")
+
+    monkeypatch.setattr(compiler_runner, "monotonic", lambda: next(times), raising=False)
+    monkeypatch.setattr(compiler_runner.subprocess, "run", run)
+    monkeypatch.setattr(
+        compiler_runner.sys,
+        "argv",
+        ["compiler_runner.py", str(result), "20", "explicit", "", str(executable)],
+    )
+
+    compiler_runner.main()
+
+    assert budgets == [20.0, 10.0]
+
+
+def test_expired_explicit_version_probe_reports_timeout_without_compiling(tmp_path, monkeypatch) -> None:
+    executable = tmp_path / "vyper"
+    executable.touch()
+    result = tmp_path / "result.json"
+
+    def run(command: list[str], *, timeout: float, **_kwargs) -> subprocess.CompletedProcess[str]:
+        assert command == [str(executable), "--version"]
+        assert timeout == 20.0
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(compiler_runner, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(compiler_runner.subprocess, "run", run)
+    monkeypatch.setattr(
+        compiler_runner.sys,
+        "argv",
+        ["compiler_runner.py", str(result), "20", "explicit", "", str(executable)],
+    )
+
+    compiler_runner.main()
+
+    response = loads(result.read_text())
+    assert response["failure_origin"] == "timeout"
+    assert response["completion_status"] == "timed-out"
+    assert response["compiler_started"] is False
+
+
+def test_explicit_compiler_version_is_reused_until_the_executable_changes(tmp_path, monkeypatch) -> None:
+    contract = _isolated_contract(tmp_path, monkeypatch)
+    executable = tmp_path / "vyper"
+    probes = tmp_path / "probes"
+
+    def install(version: str) -> None:
+        executable.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "--version" ]; then\n'
+            f'    printf "%s\\n" "{version}" >> "{probes}"\n'
+            'fi\n'
+            f'printf "%s\\n" "{version}"\n'
+        )
+        executable.chmod(0o755)
+
+    def compile_explicit(*, source: bool) -> _CompilerProcess:
+        return _run_compiler_process(
+            [str(executable), "-f", "abi,layout", str(contract)],
+            contract,
+            project_compiler=source,
+            compiler_timeout=5,
+            network_timeout=5,
+        )
+
+    with compiler.compiler_version_cache():
+        install("0.4.1")
+        assert compile_explicit(source=False).resolved_compiler == "0.4.1"
+        assert compile_explicit(source=True).resolved_compiler == "0.4.1"
+        install("0.4.3")
+        assert compile_explicit(source=False).resolved_compiler == "0.4.3"
+
+    with compiler.compiler_version_cache():
+        assert compile_explicit(source=False).resolved_compiler == "0.4.3"
+
+    assert probes.read_text().splitlines() == ["0.4.1", "0.4.3", "0.4.3"]
 
 
 def test_duplicate_uv_provisioning_waits_and_coalesces(tmp_path, monkeypatch) -> None:

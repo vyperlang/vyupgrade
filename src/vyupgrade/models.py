@@ -409,6 +409,11 @@ class Config:
     source_ast: dict[str, Any] | None = None
     source_snapshot: ImportClosure | None = None
     strip_pragma: bool = False
+    compiler_workers: int = 1
+
+    def __post_init__(self) -> None:
+        if type(self.compiler_workers) is not int or self.compiler_workers < 1:
+            raise ValueError("compiler_workers must be a positive integer")
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Allow concurrent original-source compilation with `--compiler-workers`. The
+  default is one worker, and migration results keep their input order.
+- Share `--compiler-timeout` between an explicit compiler's version probe and
+  compilation. Reuse successful probes within each compilation batch.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
