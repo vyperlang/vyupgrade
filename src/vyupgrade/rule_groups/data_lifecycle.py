@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import io
 import re
 import tokenize
 import unicodedata
@@ -907,28 +909,59 @@ def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], l
     return apply_edits(source, edits), fixes, diagnostics
 
 
+def _named_lock_key(expression: str) -> str | None:
+    try:
+        node = ast.parse(f"({expression}\n)", mode="eval").body
+    except (SyntaxError, ValueError):
+        return None
+    match node:
+        case ast.Call(func=ast.Name(id="nonreentrant"), args=[ast.Constant(value=str() as key)]):
+            return key
+    return None
+
+
+def _bare_lock_with_comments(decorator: str, indent: str) -> str:
+    if "#" not in decorator:
+        return "@nonreentrant"
+    newlines = re.findall(r"\r\n|[\r\n]", decorator)
+    tokens = tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(decorator)).readline)
+    return "".join(
+        token.string + newlines[token.start[0] - 1] + indent
+        for token in tokens
+        if token.type == tokenize.COMMENT
+    ) + "@nonreentrant"
+
+
 def _nonreentrant(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    pattern = re.compile(r"@nonreentrant\(\s*([\"'])(.+?)\1\s*\)")
-    mask = rule_context.code_mask
-    matches = [
-        match
-        for match in pattern.finditer(source)
-        if span_is_code(mask, match.start(), match.start() + len("@nonreentrant"))
-    ]
-    locks = {match.group(2) for match in matches}
+    edits: list[TextEdit] = []
+    locks: set[str] = set()
+    for tokens in logical_statement_tokens(source):
+        first = tokens[0]
+        if first.string != "@":
+            continue
+        row, column = first.start
+        end_row, end_column = tokens[-1].end
+        offsets = rule_context.line_offsets
+        start = offsets[row - 1] + column
+        end = offsets[end_row - 1] + end_column
+        key = _named_lock_key(source[start + 1:end])
+        if key is not None:
+            locks.add(key)
+            replacement = _bare_lock_with_comments(source[start:end], first.line[:column])
+            edits.append(TextEdit(start, end, replacement))
+
     diagnostics: list[Diagnostic] = []
     fixes: list[Fix] = []
     if not locks:
         return source, fixes, diagnostics
     if len(locks) > 1 and rule_context.is_enabled("VYD002"):
-        first = matches[0]
         diagnostics.append(
             Diagnostic(
                 "VYD002",
-                line_number(source, first.start()),
+                line_number(source, edits[0].start),
                 "multiple named reentrancy locks found; 0.4.x uses a global lock, "
                 "so merging them changes callback behavior. Use --aggressive to apply VY090",
             )
@@ -937,27 +970,21 @@ def _nonreentrant(
         return source, fixes, diagnostics
     if not rule_context.is_enabled("VY090"):
         return source, fixes, diagnostics
-    diagnostics.extend(
-        Diagnostic(
-            "VY090",
-            line_number(source, match.start()),
-            "named nonreentrant lock rewritten. Review callback assumptions",
-        )
-        for match in matches
-    )
-    edits: list[TextEdit] = []
-    for match in matches:
-        fixes.append(
-            Fix(
-                "VY090",
-                line_number(source, match.start()),
-                "removed named nonreentrant lock",
-                match.group(0),
-                "@nonreentrant",
-            )
-        )
-        edits.append(TextEdit(match.start(), match.end(), "@nonreentrant"))
 
+    for edit in edits:
+        line = line_number(source, edit.start)
+        diagnostics.append(Diagnostic(
+            "VY090",
+            line,
+            "named nonreentrant lock rewritten. Review callback assumptions",
+        ))
+        fixes.append(Fix(
+            "VY090",
+            line,
+            "removed named nonreentrant lock",
+            source[edit.start:edit.end],
+            edit.replacement,
+        ))
     return apply_edits(source, edits), fixes, diagnostics
 
 

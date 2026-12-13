@@ -629,6 +629,45 @@ def test_multiple_named_reentrancy_locks_are_kept_by_default(config) -> None:
     assert '@nonreentrant("b")' in result.source
 
 
+@pytest.mark.parametrize(
+    ("decorator", "comments"),
+    [
+        pytest.param('@(nonreentrant("{key}"))', "", id="parenthesized"),
+        pytest.param('@nonreentrant ("{key}")', "", id="spaced"),
+        pytest.param('@nonreentrant("{key}",)', "", id="trailing-comma"),
+        pytest.param(
+            '@(nonreentrant(\n    # keep this comment\n    "{key}",\n))',
+            "# keep this comment\n",
+            id="multiline",
+        ),
+        pytest.param('@nonreentrant("{key}", unused=1)', "", id="ignored-keyword"),
+    ],
+)
+def test_named_reentrancy_lock_spelling(config, decorator: str, comments: str) -> None:
+    selected = config(source_version="0.3.10", select=frozenset({"VYD002", "VY090"}))
+    body = " # trailing comment\n@external\ndef f():\n    pass\n"
+    single_lock = apply_rules(decorator.format(key="a") + body, selected)
+    source = MULTI_LOCK_SOURCE
+    for key in ("a", "b"):
+        source = source.replace(f'@nonreentrant("{key}")', decorator.format(key=key))
+    distinct_locks = apply_rules(source, selected)
+
+    assert single_lock.source == comments + "@nonreentrant" + body
+    assert [fix.rule for fix in single_lock.fixes] == ["VY090"]
+    assert distinct_locks.source == source
+    assert not distinct_locks.fixes
+    assert [(diag.rule, diag.line) for diag in distinct_locks.diagnostics] == [("VYD002", 2)]
+
+
+def test_equivalent_escaped_named_reentrancy_locks_are_rewritten(config) -> None:
+    source = MULTI_LOCK_SOURCE.replace('@nonreentrant("a")', r'@nonreentrant("\x62")')
+
+    result = apply_rules(source, config(select=frozenset({"VYD002", "VY090"})))
+
+    assert [(diag.rule, diag.line) for diag in result.diagnostics] == [("VY090", 2), ("VY090", 7)]
+    assert [fix.rule for fix in result.fixes] == ["VY090", "VY090"]
+
+
 def test_multiple_named_reentrancy_locks_are_merged_with_aggressive(config) -> None:
     result = apply_rules(MULTI_LOCK_SOURCE, config(aggressive=True))
 
