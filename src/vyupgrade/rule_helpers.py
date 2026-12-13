@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
+from collections.abc import Iterator
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from .analysis import SourceFacts, indexed_value_type
@@ -15,6 +20,8 @@ from .source import (
     line_number,
     line_offsets as line_offsets,
     line_starts_in_code,
+    logical_statement_tokens,
+    lone_cr_as_lf,
     span_is_code,
 )
 from .versions import MigrationContext, VyperVersion
@@ -174,6 +181,56 @@ def _import_prelude_end(source: str, lines: list[str]) -> int:
     return insert_at
 
 
+@dataclass(frozen=True)
+class Decorator:
+    text: str
+    start: int
+    line: int
+    last_line: int
+    indent: str
+
+    @classmethod
+    def from_statement(
+        cls, source: str, offsets: list[int], tokens: list[tokenize.TokenInfo],
+    ) -> Decorator | None:
+        first = tokens[0]
+        if first.string != "@":
+            return None
+        row, column = first.start
+        end_row, end_column = tokens[-1].end
+        start = offsets[row - 1] + column
+        end = offsets[end_row - 1] + end_column
+        return cls(source[start:end], start, row, end_row, first.line[:column])
+
+    @cached_property
+    def expression(self) -> ast.expr | None:
+        try:
+            statements = ast.parse(f"{self.text}\ndef _(): pass").body
+        except (SyntaxError, ValueError):
+            return None
+        match statements:
+            case [ast.FunctionDef(decorator_list=[expression])]:
+                return expression
+        return None
+
+    @property
+    def name(self) -> str | None:
+        match self.expression:
+            case ast.Name(id=name) | ast.Call(func=ast.Name(id=name)):
+                return f"@{name}"
+        return None
+
+    def comments(self) -> Iterator[str]:
+        if "#" not in self.text:
+            return
+        offsets = line_offsets(self.text)
+        tokens = tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(self.text)).readline)
+        for token in tokens:
+            if token.type == tokenize.COMMENT:
+                row, column = token.start
+                yield self.text[offsets[row - 1] + column:offsets[row]]
+
+
 def remove_constructor_decorators(
     source: str,
     decorators_to_remove: set[str],
@@ -181,49 +238,45 @@ def remove_constructor_decorators(
     message: str,
     add_deploy: bool = False,
 ) -> tuple[str, list[Fix], list[Fix]]:
-    lines = source.splitlines(keepends=True)
-    mask = code_mask(source)
-    offsets = line_offsets(source)
+    edits: list[TextEdit] = []
     fixes: list[Fix] = []
     insertions: list[Fix] = []
-    out = list(lines)
-    offset = 0
-    for index, line in enumerate(lines):
-        if not re.match(r"\s*def\s+__init__\s*\(", line) or not line_starts_in_code(
-            source, mask, offsets[index]
-        ):
+    if "__init__" not in source:
+        return source, fixes, insertions
+
+    offsets = line_offsets(source)
+    decorators: list[Decorator] = []
+    for tokens in logical_statement_tokens(source):
+        decorator = Decorator.from_statement(source, offsets, tokens)
+        if decorator is not None:
+            decorators.append(decorator)
             continue
-        start = index
-        while (
-            start > 0
-            and re.match(
-                r"\s*@[A-Za-z_][A-Za-z0-9_]*(?:\(.*\))?\s*(?:#.*)?$",
-                lines[start - 1],
-            )
-            and line_starts_in_code(source, mask, offsets[start - 1])
-        ):
-            start -= 1
-        decorators = [decor.strip() for decor in lines[start:index]]
-        insert_at = start + offset
-        remove_indices: list[int] = []
-        has_deploy = any(decor.startswith("@deploy") for decor in decorators)
-        for rel, decor in enumerate(decorators):
-            decor_name = decor.split("(", 1)[0].split("#", 1)[0].strip()
-            if decor_name in decorators_to_remove:
-                remove_indices.append(start + rel)
-        for original_index in sorted(remove_indices, reverse=True):
-            before = out[original_index + offset].rstrip("\n")
-            del out[original_index + offset]
-            offset -= 1
-            fixes.append(Fix(rule, original_index + 1, message, before, ""))
-        if add_deploy and not has_deploy:
-            indent = re.match(r"(\s*)", line).group(1)
-            out.insert(insert_at, f"{indent}@deploy\n")
-            offset += 1
-            insertions.append(
-                Fix(rule, index + 1, "added @deploy to constructor", "", f"{indent}@deploy")
-            )
-    return "".join(out), fixes, insertions
+        if [token.string for token in tokens[:3]] != ["def", "__init__", "("]:
+            decorators.clear()
+            continue
+
+        row, column = tokens[0].start
+        if add_deploy and all(decorator.name != "@deploy" for decorator in decorators):
+            first_row = decorators[0].line if decorators else row
+            start = offsets[first_row - 1]
+            deploy = tokens[0].line[:column] + "@deploy"
+            edits.append(TextEdit(start, start, deploy + "\n"))
+            insertions.append(Fix(rule, row, "added @deploy to constructor", "", deploy))
+        for decorator in reversed(decorators):
+            if decorator.name not in decorators_to_remove:
+                continue
+            start = offsets[decorator.line - 1]
+            end = offsets[decorator.last_line]
+            before = source[start:end].rstrip("\n")
+            comments = list(decorator.comments())
+            trailing = source[decorator.start + len(decorator.text):end].lstrip()
+            if trailing.startswith("#"):
+                comments.append(trailing)
+            after = "".join(decorator.indent + comment for comment in comments)
+            edits.append(TextEdit(start, end, after))
+            fixes.append(Fix(rule, decorator.line, message, before, after))
+        decorators.clear()
+    return apply_edits(source, edits), fixes, insertions
 
 
 def nested_under_config_path(path: Path, config: Config) -> bool:

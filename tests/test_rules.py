@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -255,19 +257,45 @@ def __init__():
     assert any(fix.rule == "VY002" for fix in result.fixes)
 
 
-def test_constructor_nonreentrant_is_removed_before_deploy_rewrite(config) -> None:
-    source = """# @version 0.2.15
-@nonreentrant("lock")
-@external
-def __init__():
-    pass
-"""
+@pytest.mark.parametrize(
+    ("decorator", "retained"),
+    [
+        pytest.param('@nonreentrant("lock")', "", id="plain"),
+        pytest.param('@nonreentrant ("lock")', "", id="spaced"),
+        pytest.param('@(nonreentrant("lock"))', "", id="grouped"),
+        pytest.param(
+            '@(nonreentrant(\n    # keep the comment\n    "lock",\n))',
+            "# keep the comment\n",
+            id="multiline",
+        ),
+        pytest.param(
+            '@nonreentrant(\n    "lock"  # keep the comment\n) \\\n',
+            "# keep the comment\n",
+            id="continued",
+        ),
+    ],
+)
+@pytest.mark.parametrize("other_lock", [False, True])
+def test_constructor_nonreentrant_is_removed_before_deploy_rewrite(
+    config, decorator: str, retained: str, other_lock: bool,
+) -> None:
+    source = (
+        f"# @version 0.2.15\n@external  # visibility note\n{decorator}# lock note\n"
+        "def __init__():\n    pass\n"
+    )
+    ordinary = '\n@external\n@nonreentrant("other")\ndef f():\n    pass\n' if other_lock else ""
+    selected = config(target_version="0.4.3")
 
-    result = apply_rules(source, config(target_version="0.4.3"))
+    result = apply_rules(source + ordinary, selected)
 
-    assert "@nonreentrant" not in result.source
-    assert "@deploy\ndef __init__" in result.source
+    expected = (
+        f"#pragma version 0.4.3\n@deploy\n# visibility note\n{retained}# lock note\n"
+        "def __init__():\n    pass\n"
+    )
+    assert result.source == expected + ordinary.replace('@nonreentrant("other")', "@nonreentrant")
     assert {fix.rule for fix in result.fixes} >= {"VY002", "VY210"}
+    assert "VYD002" not in {diagnostic.rule for diagnostic in result.diagnostics}
+    assert apply_rules(result.source, selected).source == result.source
 
 
 def test_source_newer_than_target_is_error_diagnostic(config) -> None:

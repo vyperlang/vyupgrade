@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import re
 import tokenize
 import unicodedata
@@ -10,6 +11,7 @@ from ..analysis import SourceFacts, parse_source_facts
 from ..models import Diagnostic, Fix
 from .numeric_casts import cast_integer_arg_to_expected
 from ..rule_helpers import (
+    Decorator,
     has_line_comment as _has_line_comment,
     innermost_non_overlapping as _innermost_non_overlapping,
     line_match_starts_outside_string as _line_match_starts_outside_string,
@@ -911,24 +913,31 @@ def _nonreentrant(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    pattern = re.compile(r"@nonreentrant\(\s*([\"'])(.+?)\1\s*\)")
-    mask = rule_context.code_mask
-    matches = [
-        match
-        for match in pattern.finditer(source)
-        if span_is_code(mask, match.start(), match.start() + len("@nonreentrant"))
-    ]
-    locks = {match.group(2) for match in matches}
+    matches: list[Decorator] = []
+    locks: set[str] = set()
+    offsets = rule_context.line_offsets
+    for tokens in logical_statement_tokens(source):
+        decorator = Decorator.from_statement(source, offsets, tokens)
+        if decorator is None:
+            continue
+        match decorator.expression:
+            case ast.Call(
+                func=ast.Name(id="nonreentrant"),
+                args=[ast.Constant(value=str() as key)],
+            ) if key:
+                # Legacy compilers that accept an empty key emit no lock for it.
+                locks.add(key)
+                matches.append(decorator)
+
     diagnostics: list[Diagnostic] = []
     fixes: list[Fix] = []
     if not locks:
         return source, fixes, diagnostics
     if len(locks) > 1 and rule_context.is_enabled("VYD002"):
-        first = matches[0]
         diagnostics.append(
             Diagnostic(
                 "VYD002",
-                line_number(source, first.start()),
+                matches[0].line,
                 "multiple named reentrancy locks found; 0.4.x uses a global lock, "
                 "so merging them changes callback behavior. Use --aggressive to apply VY090",
             )
@@ -937,27 +946,28 @@ def _nonreentrant(
         return source, fixes, diagnostics
     if not rule_context.is_enabled("VY090"):
         return source, fixes, diagnostics
-    diagnostics.extend(
-        Diagnostic(
-            "VY090",
-            line_number(source, match.start()),
-            "named nonreentrant lock rewritten. Review callback assumptions",
-        )
-        for match in matches
-    )
-    edits: list[TextEdit] = []
-    for match in matches:
-        fixes.append(
-            Fix(
-                "VY090",
-                line_number(source, match.start()),
-                "removed named nonreentrant lock",
-                match.group(0),
-                "@nonreentrant",
-            )
-        )
-        edits.append(TextEdit(match.start(), match.end(), "@nonreentrant"))
 
+    edits: list[TextEdit] = []
+    for decorator in matches:
+        comments = "".join(comment + decorator.indent for comment in decorator.comments())
+        replacement = comments + "@nonreentrant"
+        edits.append(TextEdit(
+            decorator.start,
+            decorator.start + len(decorator.text),
+            replacement,
+        ))
+        diagnostics.append(Diagnostic(
+            "VY090",
+            decorator.line,
+            "named nonreentrant lock rewritten. Review callback assumptions",
+        ))
+        fixes.append(Fix(
+            "VY090",
+            decorator.line,
+            "removed named nonreentrant lock",
+            decorator.text,
+            replacement,
+        ))
     return apply_edits(source, edits), fixes, diagnostics
 
 
