@@ -913,7 +913,7 @@ def _nonreentrant(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    edits: list[TextEdit] = []
+    matches: list[Decorator] = []
     locks: set[str] = set()
     offsets = rule_context.line_offsets
     for tokens in logical_statement_tokens(source):
@@ -927,12 +927,7 @@ def _nonreentrant(
             ) if key:
                 # Legacy compilers that accept an empty key emit no lock for it.
                 locks.add(key)
-                comments = "".join(comment + decorator.indent for comment in decorator.comments())
-                edits.append(TextEdit(
-                    decorator.start,
-                    decorator.start + len(decorator.text),
-                    comments + "@nonreentrant",
-                ))
+                matches.append(decorator)
 
     diagnostics: list[Diagnostic] = []
     fixes: list[Fix] = []
@@ -942,7 +937,7 @@ def _nonreentrant(
         diagnostics.append(
             Diagnostic(
                 "VYD002",
-                line_number(source, edits[0].start),
+                matches[0].line,
                 "multiple named reentrancy locks found; 0.4.x uses a global lock, "
                 "so merging them changes callback behavior. Use --aggressive to apply VY090",
             )
@@ -952,19 +947,26 @@ def _nonreentrant(
     if not rule_context.is_enabled("VY090"):
         return source, fixes, diagnostics
 
-    for edit in edits:
-        line = line_number(source, edit.start)
+    edits: list[TextEdit] = []
+    for decorator in matches:
+        comments = "".join(comment + decorator.indent for comment in decorator.comments())
+        replacement = comments + "@nonreentrant"
+        edits.append(TextEdit(
+            decorator.start,
+            decorator.start + len(decorator.text),
+            replacement,
+        ))
         diagnostics.append(Diagnostic(
             "VY090",
-            line,
+            decorator.line,
             "named nonreentrant lock rewritten. Review callback assumptions",
         ))
         fixes.append(Fix(
             "VY090",
-            line,
+            decorator.line,
             "removed named nonreentrant lock",
-            source[edit.start:edit.end],
-            edit.replacement,
+            decorator.text,
+            replacement,
         ))
     return apply_edits(source, edits), fixes, diagnostics
 

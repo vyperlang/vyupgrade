@@ -223,11 +223,12 @@ class Decorator:
     def comments(self) -> Iterator[str]:
         if "#" not in self.text:
             return
-        newlines = re.findall(r"\r\n|[\r\n]", self.text)
+        offsets = line_offsets(self.text)
         tokens = tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(self.text)).readline)
         for token in tokens:
             if token.type == tokenize.COMMENT:
-                yield token.string + newlines[token.start[0] - 1]
+                row, column = token.start
+                yield self.text[offsets[row - 1] + column:offsets[row]]
 
 
 def remove_constructor_decorators(
@@ -250,22 +251,26 @@ def remove_constructor_decorators(
         if decorator is not None:
             decorators.append(decorator)
             continue
-        if [token.string for token in tokens[:3]] == ["def", "__init__", "("]:
-            row, column = tokens[0].start
-            if add_deploy and all(decorator.name != "@deploy" for decorator in decorators):
-                first_row = decorators[0].line if decorators else row
-                start = offsets[first_row - 1]
-                deploy = tokens[0].line[:column] + "@deploy"
-                edits.append(TextEdit(start, start, deploy + "\n"))
-                insertions.append(Fix(rule, row, "added @deploy to constructor", "", deploy))
-            for decorator in reversed(decorators):
-                if decorator.name in decorators_to_remove:
-                    start = offsets[decorator.line - 1]
-                    end = offsets[decorator.last_line]
-                    before = source[start:end].rstrip("\n")
-                    after = "".join(decorator.indent + comment for comment in decorator.comments())
-                    edits.append(TextEdit(start, end, after))
-                    fixes.append(Fix(rule, decorator.line, message, before, after))
+        if [token.string for token in tokens[:3]] != ["def", "__init__", "("]:
+            decorators.clear()
+            continue
+
+        row, column = tokens[0].start
+        if add_deploy and all(decorator.name != "@deploy" for decorator in decorators):
+            first_row = decorators[0].line if decorators else row
+            start = offsets[first_row - 1]
+            deploy = tokens[0].line[:column] + "@deploy"
+            edits.append(TextEdit(start, start, deploy + "\n"))
+            insertions.append(Fix(rule, row, "added @deploy to constructor", "", deploy))
+        for decorator in reversed(decorators):
+            if decorator.name not in decorators_to_remove:
+                continue
+            start = offsets[decorator.line - 1]
+            end = offsets[decorator.last_line]
+            before = source[start:end].rstrip("\n")
+            after = "".join(decorator.indent + comment for comment in decorator.comments())
+            edits.append(TextEdit(start, end, after))
+            fixes.append(Fix(rule, decorator.line, message, before, after))
         decorators.clear()
     return apply_edits(source, edits), fixes, insertions
 
