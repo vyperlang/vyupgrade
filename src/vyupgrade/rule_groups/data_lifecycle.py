@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import io
 import re
 import tokenize
 import unicodedata
@@ -12,6 +11,7 @@ from ..analysis import SourceFacts, parse_source_facts
 from ..models import Diagnostic, Fix
 from .numeric_casts import cast_integer_arg_to_expected
 from ..rule_helpers import (
+    Decorator,
     has_line_comment as _has_line_comment,
     innermost_non_overlapping as _innermost_non_overlapping,
     line_match_starts_outside_string as _line_match_starts_outside_string,
@@ -909,52 +909,30 @@ def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], l
     return apply_edits(source, edits), fixes, diagnostics
 
 
-def _named_lock_key(expression: str) -> str | None:
-    try:
-        statements = ast.parse(f"@{expression}\ndef _(): pass").body
-    except (SyntaxError, ValueError):
-        return None
-    match statements:
-        case [ast.FunctionDef(decorator_list=[
-            ast.Call(func=ast.Name(id="nonreentrant"), args=[ast.Constant(value=str() as key)])
-        ])]:
-            # Legacy compilers that accept an empty key emit no lock for it.
-            return key or None
-    return None
-
-
-def _bare_lock_with_comments(decorator: str, indent: str) -> str:
-    if "#" not in decorator:
-        return "@nonreentrant"
-    newlines = re.findall(r"\r\n|[\r\n]", decorator)
-    tokens = tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(decorator)).readline)
-    return "".join(
-        token.string + newlines[token.start[0] - 1] + indent
-        for token in tokens
-        if token.type == tokenize.COMMENT
-    ) + "@nonreentrant"
-
-
 def _nonreentrant(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
     edits: list[TextEdit] = []
     locks: set[str] = set()
+    offsets = rule_context.line_offsets
     for tokens in logical_statement_tokens(source):
-        first = tokens[0]
-        if first.string != "@":
+        decorator = Decorator.from_statement(source, offsets, tokens)
+        if decorator is None:
             continue
-        row, column = first.start
-        end_row, end_column = tokens[-1].end
-        offsets = rule_context.line_offsets
-        start = offsets[row - 1] + column
-        end = offsets[end_row - 1] + end_column
-        key = _named_lock_key(source[start + 1:end])
-        if key is not None:
-            locks.add(key)
-            replacement = _bare_lock_with_comments(source[start:end], first.line[:column])
-            edits.append(TextEdit(start, end, replacement))
+        match decorator.expression:
+            case ast.Call(
+                func=ast.Name(id="nonreentrant"),
+                args=[ast.Constant(value=str() as key)],
+            ) if key:
+                # Legacy compilers that accept an empty key emit no lock for it.
+                locks.add(key)
+                comments = "".join(comment + decorator.indent for comment in decorator.comments())
+                edits.append(TextEdit(
+                    decorator.start,
+                    decorator.start + len(decorator.text),
+                    comments + "@nonreentrant",
+                ))
 
     diagnostics: list[Diagnostic] = []
     fixes: list[Fix] = []
