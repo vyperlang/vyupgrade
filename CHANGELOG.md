@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added opt-in support for Vyper `0.5.0b3` as a source and target compiler.
+  Projects that pin `vyper==0.5.0b3` no longer fail the source compile with a
+  compiler coherence error, and sources whose pragma requires `0.5.0b3`, such as
+  `~=0.5.0b3`, are no longer reported as unsupported.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
