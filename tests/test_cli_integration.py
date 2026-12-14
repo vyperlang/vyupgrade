@@ -1977,7 +1977,7 @@ print('{"ast_type": "Module", "body": []}')
     assert result.compiler_authority == "explicit-executable"
 
 
-@pytest.mark.parametrize("compiler_version", ["0.5.0b1", "0.5.0b2"])
+@pytest.mark.parametrize("compiler_version", ["0.5.0b1", "0.5.0b2", "0.5.0b3"])
 def test_real_project_beta_compiler_satisfies_broad_pragma(
     tmp_path: Path, compiler_version: str
 ) -> None:
@@ -2992,3 +2992,23 @@ def test_real_compiler_zero_bound_dynarray_storage_validates(tmp_path: Path) -> 
     validation = json.loads(report.read_text())["files"][0]["validation"]
     assert validation["storage_layout_equal"] is True
     assert contract.read_text().startswith("#pragma version 0.5.0b2\n")
+
+
+def test_real_compiler_0_5_0b3_dynarray_extend_validates(tmp_path: Path) -> None:
+    contract = tmp_path / "main.vy"
+    # extend() is new in 0.5.0b3; the legacy pragma spelling makes this a pragma-only write.
+    contract.write_text(
+        "# @version ~=0.5.0b3\n"
+        "items: DynArray[uint256, 4]\n"
+        "\n"
+        "@external\n"
+        "def add(xs: DynArray[uint256, 2]):\n"
+        "    self.items.extend(xs)\n"
+    )
+    report = tmp_path / "report.json"
+
+    assert main([str(contract), "--target-version", "0.5.0b3", "--write", "--report-json", str(report)]) == 0
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    assert validation["abi_equal"] is True
+    assert validation["storage_layout_equal"] is True
+    assert contract.read_text().startswith("#pragma version 0.5.0b3\n")

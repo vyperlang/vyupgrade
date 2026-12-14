@@ -20,6 +20,23 @@ modern Python interpreter.
 
 ## v0.5.x prereleases
 
+### v0.5.0b3
+
+- Dynamic array `extend()` added: no-op. This is newly accepted source.
+- Type-checked size expressions in type annotations: validation-only. No
+  rewrite yet widens the constant a size expression uses, so target
+  validation rejects mixed or overflowing sizes.
+- Non-value `indexed` event arguments rejected: validation-only.
+- Wildcard lengths in struct members rejected: validation-only.
+- State modifying calls in revert reasons rejected: validation-only.
+- `default_return_value` wider than the resolved return type rejected:
+  validation-only.
+- Loops over list literals of unbounded types accepted again: no-op. This is
+  newly accepted source.
+- Oversized `DynArray[T, INF]` elements rejected: validation-only.
+- `==` and `!=` on arrays, structs and tuples rejected with
+  `--experimental-codegen`: validation-only.
+
 ### v0.5.0b2
 
 - Stateless modules cannot be initialized: `VY126` drops `initializes: lib`

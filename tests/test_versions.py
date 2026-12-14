@@ -30,6 +30,7 @@ def test_known_versions_cover_full_supported_range() -> None:
     assert is_supported_source_version("0.5.0a3")
     assert is_supported_source_version("0.5.0b1")
     assert is_supported_source_version("0.5.0b2")
+    assert is_supported_source_version("0.5.0b3")
     # 0.5.0a4 was never published; dev builds between a3 and b1 report it.
     assert not is_supported_source_version("0.5.0a4")
     assert not is_supported_source_version("0.1.0")
@@ -48,6 +49,8 @@ def test_known_versions_cover_full_supported_range() -> None:
     assert VyperVersion("0.5.0b1") in known_versions_satisfying("^0.5.0a1")
     assert VyperVersion("0.5.0b2") in known_versions_satisfying(">=0.4.3")
     assert VyperVersion("0.5.0b2") in known_versions_satisfying("^0.5.0a1")
+    assert VyperVersion("0.5.0b3") in known_versions_satisfying(">=0.4.3")
+    assert VyperVersion("0.5.0b3") in known_versions_satisfying("~=0.5.0b3")
     # PEP 440 exclusive ordered bounds reject prereleases of the bound itself,
     # exactly like the compiler's own pragma check does.
     assert known_versions_satisfying(">=0.5.0a1,<0.5.0") == ()
@@ -66,6 +69,7 @@ def test_version_specs_pick_lowest_satisfying_source_floor() -> None:
     assert compiler_version_for_spec("<=0.5.0a3") == "0.5.0a3"
     assert compiler_version_for_spec("<=0.5.0b1") == "0.5.0b1"
     assert compiler_version_for_spec("<=0.5.0b2") == "0.5.0b2"
+    assert compiler_version_for_spec("~=0.5.0b3") == "0.5.0b3"
     assert compiler_version_for_spec("~=0.4") == "0.4.0"
     assert compiler_version_for_spec("~=0.4.2") == "0.4.2"
     assert compiler_version_for_spec("==0.4.*") == "0.4.3"
@@ -125,3 +129,4 @@ def test_default_evm_versions_track_vyper_release_defaults() -> None:
     assert default_evm_version_for_spec("0.4.2") == "cancun"
     assert default_evm_version_for_spec("0.4.3") == "prague"
     assert default_evm_version_for_spec("0.5.0b2") == "prague"
+    assert default_evm_version_for_spec("0.5.0b3") == "prague"

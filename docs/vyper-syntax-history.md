@@ -1,6 +1,6 @@
 # Vyper Syntax History
 
-This document tracks Vyper source syntax changes from `v0.5.0b2` back through
+This document tracks Vyper source syntax changes from `v0.5.0b3` back through
 the installable `v0.1.0-beta.*` prereleases. It is intended as upgrade source
 material for `vyupgrade`.
 
@@ -11,6 +11,108 @@ backend-only, ABI-layout-only, optimizer-only, EVM-default, CLI-only, and pure
 runtime semantic changes unless they require source text to change.
 
 ## v0.5.x prereleases
+
+### v0.5.0b3
+
+Release: <https://github.com/vyperlang/vyper/releases/tag/v0.5.0b3>
+
+- Dynamic arrays gain an `extend()` member that appends every element of
+  another dynamic array. [#2976](https://github.com/vyperlang/vyper/pull/2976)
+
+  ```vyper
+  items: DynArray[uint256, 8]
+
+  @external
+  def add(xs: DynArray[uint256, 4]):
+      self.items.extend(xs)
+  ```
+
+- Size expressions in type annotations are type-checked like the value of an
+  integer constant. A size mixing integer types, or overflowing the type of the
+  constant it uses, is rejected; give the constant a wide enough type.
+  [#5375](https://github.com/vyperlang/vyper/pull/5375)
+
+  Before:
+
+  ```vyper
+  N: constant(uint8) = 255
+  x: uint256[N + 1]
+  ```
+
+  After:
+
+  ```vyper
+  N: constant(uint256) = 255
+  x: uint256[N + 1]
+  ```
+
+- `indexed` event arguments must be value types or bytestrings. Arrays,
+  structs and dynamic arrays, which earlier releases accepted in the event
+  declaration but could not log, are rejected.
+  [#5206](https://github.com/vyperlang/vyper/pull/5206)
+
+  ```vyper
+  event Moved:
+      path: indexed(uint256[2])  # rejected
+  ```
+
+- Struct members cannot use a wildcard length (`...`), including in `.vyi`
+  files that declare such a struct without using it.
+  [#5405](https://github.com/vyperlang/vyper/pull/5405)
+
+  ```vyper
+  struct Batch:
+      items: DynArray[Bytes[...], 5]  # rejected
+  ```
+
+- Revert reasons of `assert` and `raise`, including custom error arguments,
+  cannot call state modifying functions: `extcall`, modifying internal calls,
+  or member calls such as `pop()` on storage and transient arrays.
+  [#5419](https://github.com/vyperlang/vyper/pull/5419)
+
+  ```vyper
+  messages: DynArray[String[32], 4]
+
+  @external
+  def check(ok: bool):
+      assert ok, self.messages.pop()  # rejected
+  ```
+
+- `default_return_value` is checked against the call's return type as
+  resolved at the call site, so a default wider than the expected type is
+  rejected; with `--experimental-codegen` earlier releases accepted it.
+  [#5407](https://github.com/vyperlang/vyper/pull/5407)
+
+  ```vyper
+  interface I:
+      def source() -> Bytes[...]: view
+
+  @external
+  def read(a: address, d: Bytes[100]) -> Bytes[10]:
+      x: Bytes[10] = staticcall I(a).source(default_return_value=d)  # rejected
+      return x
+  ```
+
+- Loops over a list literal whose loop variable has an unbounded type
+  (`--experimental-codegen` only), rejected in `v0.5.0b2`, are accepted again.
+  [#5358](https://github.com/vyperlang/vyper/pull/5358)
+
+  ```vyper
+  @external
+  def total(a: Bytes[INF], b: Bytes[INF]) -> uint256:
+      n: uint256 = 0
+      for x: Bytes[INF] in [a, b]:
+          n += len(x)
+      return n
+  ```
+
+- `DynArray[T, INF]` (`--experimental-codegen` only) rejects an element type
+  that takes 2**64 bytes or more in memory or in its ABI encoding.
+  [#5364](https://github.com/vyperlang/vyper/pull/5364)
+
+- With `--experimental-codegen`, `==` and `!=` on arrays, structs and tuples
+  are rejected, as the default pipeline already did.
+  [#5386](https://github.com/vyperlang/vyper/pull/5386)
 
 ### v0.5.0b2
 
