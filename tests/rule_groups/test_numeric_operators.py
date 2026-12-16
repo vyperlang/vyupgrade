@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -33,6 +35,24 @@ def f(amount: uint256, ok: bool) -> bool:
     assert "if amount == 0:" in result.source
     assert "return not ok" in result.source
     assert {fix.rule for fix in result.fixes} >= {"VY230", "VY231"}
+
+
+@pytest.mark.parametrize("expression", [
+    "not x == y",
+    "(not x  # Negate the comparison.\n        == 0)",
+    "not x \\\n        != y",
+])
+def test_not_of_integer_comparison_is_preserved(config, expression: str) -> None:
+    source = f"""# @version 0.3.7
+@external
+def f(x: uint256, y: uint256) -> bool:
+    return {expression}
+"""
+
+    result = apply_rules(source, config(target_version="0.3.8"))
+
+    assert f"return {expression}" in result.source
+    assert not any(fix.rule == "VY231" for fix in result.fixes)
 
 
 def test_unary_plus_after_augmented_assignment_is_rewritten(config) -> None:
