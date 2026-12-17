@@ -15,6 +15,10 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from vyper.compiler.phases import CompilerData
 
 
 _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
@@ -135,6 +139,8 @@ def main() -> None:
             "stdout": process["stdout"],
             "stderr": process["stderr"],
             "rewrite_evidence": process.get("rewrite_evidence"),
+            "loaded_sources": process.get("loaded_sources"),
+            "initialized_sources": process.get("initialized_sources"),
             **evidence,
         },
     )
@@ -174,15 +180,13 @@ def _run_managed_compiler(
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        if evidence_format:
-            checkpoint = _completed_worker_result(_timeout_text(exc.stdout), evidence_format)
-            if checkpoint is not None:
-                return checkpoint
-        raise
-    if evidence_format:
-        checkpoint = _completed_worker_result(process.stdout, evidence_format)
+        checkpoint = _completed_worker_result(_timeout_text(exc.stdout), evidence_format)
         if checkpoint is not None:
             return checkpoint
+        raise
+    checkpoint = _completed_worker_result(process.stdout, evidence_format)
+    if checkpoint is not None:
+        return checkpoint
     if process.returncode != 0:
         signaled = process.returncode < 0
         return {
@@ -213,7 +217,7 @@ def _run_managed_compiler(
     return result
 
 
-def _completed_worker_result(output: str, evidence_format: str) -> dict | None:
+def _completed_worker_result(output: str, evidence_format: str | None) -> dict | None:
     required_line, newline, optional_line = output.partition("\n")
     if not newline:
         return None
@@ -232,37 +236,68 @@ def _completed_worker_result(output: str, evidence_format: str) -> dict | None:
         return None
     if result.get("returncode") == 0 and optional_line.endswith("\n"):
         try:
-            evidence = json.loads(optional_line)
+            metadata = json.loads(optional_line)
         except ValueError:
             return result
-        if isinstance(evidence, dict):
+        if not isinstance(metadata, dict):
+            return result
+        evidence = metadata.get("evidence")
+        if evidence_format and isinstance(evidence, dict):
             result["rewrite_evidence"] = {evidence_format: evidence}
+        for field in ("loaded_sources", "initialized_sources"):
+            paths = metadata.get(field)
+            if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
+                result[field] = paths
     return result
 
 
 def _managed_compiler_worker(command: list[str], evidence_format: str | None) -> None:
-    captured = [] if evidence_format else None
+    captured = []
     required = _managed_compiler_result(command, captured)
     print(json.dumps(required), flush=True)
-    if not captured or len(captured) != 1 or required["returncode"] != 0:
+    if len(captured) != 1 or required["returncode"] != 0:
         return
+    metadata = {}
+    (data,) = captured
+    # The adapter exposes loaded imports even when they have no initialization.
+    source_ids = getattr(getattr(data, "input_bundle", None), "_source_ids", None)
+    if isinstance(source_ids, dict):
+        metadata["loaded_sources"] = sorted(str(Path(path).resolve()) for path in source_ids)
+    initialized = _initialized_source_paths(data)
+    if initialized is not None:
+        metadata["initialized_sources"] = initialized
+    if evidence_format:
+        try:
+            # Optional printers must never leak diagnostics into the required CLI
+            # output or the worker's two JSON records.
+            with contextlib.redirect_stdout(sys.stderr):
+                evidence = _collect_source_evidence(data, evidence_format)
+            if evidence is not None:
+                metadata["evidence"] = evidence
+        except Exception:
+            # Compiler internals vary. The first record is already complete.
+            pass
+    if metadata:
+        print(json.dumps(metadata), flush=True)
+
+
+def _initialized_source_paths(data: CompilerData) -> list[str] | None:
+    # AST-only and pre-0.4 compiles have no cached compilation target.
+    if "compilation_target" not in vars(data):
+        return None
     try:
-        # Optional printers must never leak diagnostics into the required CLI
-        # output or the worker's two JSON records.
-        with contextlib.redirect_stdout(sys.stderr):
-            evidence = _collect_source_evidence(captured[0], evidence_format)
-        if evidence is not None:
-            print(json.dumps(evidence), flush=True)
-    except Exception:
-        # Compiler internals vary. The first record is already complete.
-        pass
+        analysis = importlib.import_module("vyper.semantics.analysis.global_")
+        target = data.compilation_target._metadata["type"]
+        return sorted(
+            str(Path(module.decl_node.resolved_path).resolve())
+            for module in analysis._collect_initialized_modules_r(target)
+        )
+    except (ImportError, AttributeError, KeyError, TypeError):
+        return None
 
 
 @contextlib.contextmanager
 def _capture_compiler_data(captured):
-    if captured is None:
-        yield
-        return
     try:
         formats = importlib.import_module("vyper.compiler").OUTPUT_FORMATS
         original = formats["ast_dict"]
@@ -282,7 +317,7 @@ def _capture_compiler_data(captured):
         formats["ast_dict"] = original
 
 
-def _managed_compiler_result(command: list[str], captured=None) -> dict[str, object]:
+def _managed_compiler_result(command: list[str], captured: list) -> dict[str, object]:
     with tempfile.TemporaryFile("w+", encoding="utf-8") as stdout, tempfile.TemporaryFile(
         "w+", encoding="utf-8"
     ) as stderr:

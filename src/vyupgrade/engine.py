@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -181,6 +182,8 @@ def prepare_migrations(
         attempt, source_compile = _compile_source(request, config)
         source_version = attempt.rule_version if attempt is not None else request.source_version
         compilations.append((request, attempt, source_version, source_compile))
+    if snapshot is not None:
+        compilations = _validate_library_modules_through_consumers(compilations, snapshot, config)
     wildcard_plans = {}
     if snapshot is not None and any(
         _rule_enabled(code, None, config) for code in ("VY125", "VYD022", "VYD023")
@@ -195,7 +198,7 @@ def prepare_migrations(
         )
     files: list[MigrationFile] = []
     for request, attempt, source_version, source_compile in compilations:
-        contextual_validation = request.role == "dependency"
+        contextual_validation = request.role == "dependency" or bool(request.consumer_roots)
         source_compiler = source_compile.resolved_compiler or (
             attempt.compiler_label if attempt is not None else None
         )
@@ -296,6 +299,83 @@ def prepare_migrations(
     return MigrationBatch(files, generated, snapshot)
 
 
+_Compilation = tuple[MigrationRequest, SourceCompileAttempt | None, str | None, CompileResult]
+
+
+_UNINITIALIZED_USES_ERROR = re.compile(
+    r"InitializerException: module `.+` is used but never initialized!"
+)
+
+
+def _is_uninitialized_uses_failure(result: CompileResult) -> bool:
+    if not result.stderr:
+        return False
+    if result.error_type == "InitializerException":
+        _, _, diagnostic = f"\n{result.stderr}".rpartition("\nvyper.exceptions.")
+        return _UNINITIALIZED_USES_ERROR.fullmatch(diagnostic.partition("\n")[0]) is not None
+    if result.error_type != "VyperException":
+        return False
+
+    # Vyper flattens ExceptionList into text with unindented error headers and
+    # indented source annotations. Require every entry to identify an uninitialized use.
+    _, header, diagnostics = f"\n{result.stderr}".rpartition(
+        "\nvyper.exceptions.VyperException: Compilation failed with the following errors:\n\n"
+    )
+    if not header:
+        return False
+    messages = [line for line in diagnostics.splitlines() if line and not line[0].isspace()]
+    return len(messages) >= 2 and all(_UNINITIALIZED_USES_ERROR.fullmatch(line) for line in messages)
+
+
+def _validate_library_modules_through_consumers(
+    compilations: list[_Compilation], snapshot: ImportClosure, config: Config
+) -> list[_Compilation]:
+    """Validate a project module that only a consumer root can initialize through those roots.
+
+    A standalone compile can fail with one or more uninitialized ``uses:`` errors even though
+    the module is valid wherever an importer initializes it. Such a module takes its rewrite
+    facts from the AST, which needs no compilation target, and its validation from the project
+    roots in the batch whose own source compile passed and initialized it.
+    With no such root, the module keeps its standalone failure.
+    """
+
+    def is_library_module(compilation: _Compilation) -> bool:
+        request, _attempt, _version, source_compile = compilation
+        return (
+            request.role == "project"
+            and request.path.suffix == ".vy"
+            and source_compile.status == "failed"
+            and _is_uninitialized_uses_failure(source_compile)
+        )
+
+    initialized_by_root = {
+        request.path.resolve(): source_compile.initialized_sources or frozenset()
+        for request, _attempt, _version, source_compile in compilations
+        if request.role == "project" and source_compile.status == "passed"
+    }
+
+    validated: list[_Compilation] = []
+    for compilation in compilations:
+        request, attempt, source_version, source_compile = compilation
+        module = request.path.resolve()
+        if attempt is None or not is_library_module(compilation):
+            validated.append(compilation)
+            continue
+        consumers = tuple(
+            root
+            for root in snapshot.consumers.get(module, ())
+            if module in initialized_by_root.get(root, ())
+        )
+        if consumers:
+            ast_config = replace(config, source_version=attempt.rule_version, source_ast=None)
+            ast_compile = compile_source_ast(request.path, ast_config, attempt.compile_version)
+            if ast_compile.status == "passed":
+                request = replace(request, consumer_roots=consumers)
+                source_compile = ast_compile
+        validated.append((request, attempt, source_version, source_compile))
+    return validated
+
+
 def _target_scopes(
     batch: MigrationBatch,
     target_sources: dict[Path, str],
@@ -309,17 +389,24 @@ def _target_scopes(
         return
 
     projects: dict[Path, list[MigrationFile]] = {}
+    # Generated files go with their origin's project; a module validated through its consumers
+    # goes with its first consumer's, whose closure stages it.
+    origin_projects: dict[Path, Path] = {}
     for migration in batch.files:
         if migration.report.validation_mode != "consumer-roots":
             root = snapshot.layout_root(migration.path)
             projects.setdefault(root, []).append(migration)
+            origin_projects[migration.path] = root
+        elif migration.request.role == "project":
+            origin_projects[migration.path] = snapshot.layout_root(migration.request.consumer_roots[0])
 
-    for files in projects.values():
+    for root, files in projects.items():
         entry = snapshot.captured_path(files[0].path)
         assert entry is not None
         scope = _entry_closure(snapshot, entry)
-        entries = {migration.path for migration in files}
-        generated = [migration for migration in batch.generated if migration.origin in entries]
+        generated = [
+            migration for migration in batch.generated if origin_projects.get(migration.origin) == root
+        ]
         generated_paths = {
             migration.file.path for migration in batch.generated
             if scope.captured_path(migration.origin) is not None
@@ -374,7 +461,28 @@ def validate_migrations(
             _validate_target_scope(
                 files, generated, sources, snapshot, config, has_dependencies, shared_overlay
             )
+    _filter_target_consumers(batch.files, explicit_target=bool(config.target_vyper))
     return decide_run_validation(batch.reports, config)
+
+
+def _filter_target_consumers(files: list[MigrationFile], *, explicit_target: bool) -> None:
+    """Check that passing managed targets still initialize each module they validate.
+
+    Preserve failed targets for failure attribution. External compilers provide no graph evidence.
+    """
+    target_compiles = {migration.path.resolve(): migration.target_compile for migration in files}
+    for migration in files:
+        if migration.request.role != "project" or migration.report.validation_mode != "consumer-roots":
+            continue
+        module = migration.path.resolve()
+        migration.report.consumer_roots = tuple(
+            root
+            for root in (path.resolve() for path in migration.request.consumer_roots)
+            if (target := target_compiles.get(root)) is None
+            or target.status != "passed"
+            or explicit_target
+            or module in (target.initialized_sources or ())
+        )
 
 
 def _validate_target_scope(
@@ -429,7 +537,7 @@ def _validate_target_scope(
                 overlay,
             )
             if shared_view is not None and migration.path.suffix == ".vy":
-                _check_shared_target(
+                target_compile = _check_shared_target(
                     migration.path, sources[migration.path], config, target_compile, shared_view
                 )
             migration.target_compile = target_compile
@@ -489,10 +597,10 @@ def _check_shared_target(
     config: Config,
     isolated: CompileResult,
     shared_overlay: TargetOverlay,
-) -> None:
+) -> CompileResult:
     """Verify the same compilation in the actual flat tree being exported."""
     if isolated.status not in {"passed", "degraded"}:
-        return
+        return isolated
     shared = compile_target_source(path, source, config, shared_overlay)
     if shared.status != isolated.status:
         raise OverlayLayoutConflictError(
@@ -508,6 +616,12 @@ def _check_shared_target(
         raise OverlayLayoutConflictError(
             f"cannot export a shared closure for {path}: validation artifacts differ from the isolated project compile"
         )
+    if isolated.initialized_sources is None:
+        return isolated
+    return replace(
+        isolated,
+        initialized_sources=isolated.initialized_sources & (shared.initialized_sources or frozenset()),
+    )
 
 
 def _compile_source(
