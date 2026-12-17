@@ -2,13 +2,12 @@
 
 ## Unreleased
 
-- Validate a project module that `uses:` another module through the project
-  contracts that import and initialize it (`consumer-roots`), as dependencies
-  already are. This also covers a standalone compile that reports a group of
-  `InitializerException` errors for uninitialized `uses:` modules. A contract
-  counts when its own source compile passed and the compiler loaded the module,
-  which only managed compilers report. With no such contract among the inputs,
-  or with `--source-vyper`, it still fails.
+- Validate a project module whose standalone compile reports only uninitialized
+  `uses:` errors through the project contracts that initialize it
+  (`consumer-roots`). This covers both single errors and grouped errors.
+  Managed compilers confirm direct and transitive initialization in the source
+  and target builds. With no qualifying source contract among the inputs, or
+  with `--source-vyper`, the standalone failure remains.
 
 ## 0.11.0 - 2026-11-18
 

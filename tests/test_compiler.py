@@ -27,7 +27,7 @@ from vyupgrade.compiler import (
     _supports_warning_policy,
     _uv_bin,
     _with_interface_ast_paths,
-    _with_original_loaded_sources,
+    _with_original_initialized_sources,
     compare_artifact_details,
     compare_artifacts,
     compile_source_ast,
@@ -1462,7 +1462,7 @@ def test_resolve_import_closure_tracks_each_dependency_consumer(tmp_path: Path) 
     }
 
 
-def test_loaded_sources_name_originals_and_withhold_a_shared_staged_file(tmp_path: Path) -> None:
+def test_initialized_sources_name_originals_and_withhold_a_shared_staged_file(tmp_path: Path) -> None:
     staging = tmp_path / "staging"
     staging.mkdir()
     for name in ("main.vy", "shared.vy"):
@@ -1470,22 +1470,22 @@ def test_loaded_sources_name_originals_and_withhold_a_shared_staged_file(tmp_pat
     outside = tmp_path / "site" / "lib.vy"
     result = CompileResult(
         "passed",
-        loaded_sources=frozenset({staging / "main.vy", staging / "shared.vy", outside}),
+        initialized_sources=frozenset({staging / "main.vy", staging / "shared.vy", outside}),
     )
     paths = {
         tmp_path / "main.vy": staging / "main.vy",
-        # Two byte-identical sources staged once: the compiler can't say which it loaded.
+        # Two byte-identical sources staged once: the compiler path cannot distinguish them.
         tmp_path / "a" / "copy.vy": staging / "shared.vy",
         tmp_path / "b" / "copy.vy": staging / "shared.vy",
     }
 
-    loaded = _with_original_loaded_sources(result, paths).loaded_sources
+    initialized = _with_original_initialized_sources(result, paths).initialized_sources
 
-    assert loaded == frozenset({(tmp_path / "main.vy").resolve(), outside})
-    assert _with_original_loaded_sources(CompileResult("passed"), paths).loaded_sources is None
+    assert initialized == frozenset({(tmp_path / "main.vy").resolve(), outside})
+    assert _with_original_initialized_sources(CompileResult("passed"), paths).initialized_sources is None
 
 
-def test_worker_result_reads_loaded_sources_without_rewrite_evidence() -> None:
+def test_worker_result_reads_initialized_sources_without_rewrite_evidence() -> None:
     required = {
         "completion_status": "completed",
         "returncode": 0,
@@ -1493,11 +1493,11 @@ def test_worker_result_reads_loaded_sources_without_rewrite_evidence() -> None:
         "stderr": "",
         "failure_origin": None,
     }
-    output = json.dumps(required) + "\n" + json.dumps({"loaded_sources": ["/p/main.vy", "/p/token.vy"]}) + "\n"
+    output = json.dumps(required) + "\n" + json.dumps({"initialized_sources": ["/p/main.vy", "/p/token.vy"]}) + "\n"
 
     result = _completed_worker_result(output, None)
 
-    assert result == {**required, "loaded_sources": ["/p/main.vy", "/p/token.vy"]}
+    assert result == {**required, "initialized_sources": ["/p/main.vy", "/p/token.vy"]}
 
 
 def test_resolve_import_closure_tracks_consumers_of_imported_roots(tmp_path: Path) -> None:

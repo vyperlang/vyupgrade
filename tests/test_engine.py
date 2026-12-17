@@ -434,6 +434,7 @@ def _library_module_batch(
     root_target: CompileResult,
     *,
     module_compile: CompileResult | None = None,
+    target_vyper: str | None = None,
 ):
     root = tmp_path / "main.vy"
     module = tmp_path / "token.vy"
@@ -443,7 +444,9 @@ def _library_module_batch(
     def compile_source(path, config, source_version):
         if path == module:
             return module_compile or CompileResult(
-                "failed", stderr="uses ownable", error_type="InitializerException"
+                "failed",
+                stderr="vyper.exceptions.InitializerException: module `ownable.vy` is used but never initialized!",
+                error_type="InitializerException",
             )
         return root_compile
 
@@ -458,7 +461,7 @@ def _library_module_batch(
     monkeypatch.setattr(engine, "apply_rules", _unchanged_rewrite)
     monkeypatch.setattr(engine, "target_overlay", overlay)
     monkeypatch.setattr(engine, "compile_target_source", lambda *_args: root_target)
-    config = _config(tmp_path)
+    config = _config(tmp_path, target_vyper=target_vyper)
     requests = tuple(
         MigrationRequest(path, path.read_text(), "0.4.3", (SourceCompileAttempt("0.4.3", "0.4.3"),))
         for path in (root, module)
@@ -467,16 +470,18 @@ def _library_module_batch(
     return batch, engine.validate_migrations(batch, config), root.resolve(), module.resolve()
 
 
-@pytest.mark.parametrize("case", ["root_failed", "root_loaded_nothing", "root_did_not_report"])
-def test_library_module_counts_only_a_passed_root_compile_that_loaded_it(
+@pytest.mark.parametrize("case", ["root_failed", "root_initialized_nothing", "root_did_not_report"])
+def test_library_module_counts_only_a_passed_root_compile_that_initialized_it(
     monkeypatch, tmp_path: Path, case: str
 ) -> None:
     module = (tmp_path / "token.vy").resolve()
     root_compile = {
         "root_failed": CompileResult(
-            "failed", stderr="later stage", error_type="CodegenPanic", loaded_sources=frozenset({module})
+            "failed", stderr="later stage", error_type="CodegenPanic", initialized_sources=frozenset({module})
         ),
-        "root_loaded_nothing": CompileResult("passed", artifacts=SOURCE_ARTIFACTS, loaded_sources=frozenset()),
+        "root_initialized_nothing": CompileResult(
+            "passed", artifacts=SOURCE_ARTIFACTS, initialized_sources=frozenset()
+        ),
         "root_did_not_report": CompileResult("passed", artifacts=SOURCE_ARTIFACTS),
     }[case]
     target = CompileResult("passed", artifacts=VALIDATION_ARTIFACTS)
@@ -490,23 +495,27 @@ def test_library_module_counts_only_a_passed_root_compile_that_loaded_it(
     assert report.source_error_type == "InitializerException"
 
 
-def test_library_module_with_mixed_compile_errors_keeps_standalone_failure(
-    monkeypatch, tmp_path: Path
-) -> None:
-    module = (tmp_path / "token.vy").resolve()
-    root_compile = CompileResult("passed", artifacts=SOURCE_ARTIFACTS, loaded_sources=frozenset({module}))
-    target = CompileResult("passed", artifacts=VALIDATION_ARTIFACTS, loaded_sources=frozenset({module}))
-    module_compile = CompileResult(
-        "failed",
-        stderr=(
+@pytest.mark.parametrize(
+    ("error_type", "stderr"),
+    [
+        ("InitializerException", "vyper.exceptions.InitializerException: `shared` initialized twice!"),
+        (
+            "VyperException",
             "vyper.exceptions.VyperException: Compilation failed with the following errors:\n\n"
             "InitializerException: module `ownable.vy` is used but never initialized!\n\n"
             "  contract \"token.vy:3\", line 3:0\n\n"
             "TypeMismatch: Given reference has type address, expected uint256\n\n"
-            "InitializerException: module `supply.vy` is used but never initialized!\n"
+            "InitializerException: module `supply.vy` is used but never initialized!\n",
         ),
-        error_type="VyperException",
-    )
+    ],
+)
+def test_library_module_with_other_compile_errors_keeps_standalone_failure(
+    monkeypatch, tmp_path: Path, error_type: str, stderr: str,
+) -> None:
+    module = (tmp_path / "token.vy").resolve()
+    root_compile = CompileResult("passed", artifacts=SOURCE_ARTIFACTS, initialized_sources=frozenset({module}))
+    target = CompileResult("passed", artifacts=VALIDATION_ARTIFACTS, initialized_sources=frozenset({module}))
+    module_compile = CompileResult("failed", stderr=stderr, error_type=error_type)
 
     batch, decision, _root, _module = _library_module_batch(
         monkeypatch, tmp_path, root_compile, target, module_compile=module_compile
@@ -515,27 +524,42 @@ def test_library_module_with_mixed_compile_errors_keeps_standalone_failure(
     report = batch.files[1].report
     assert report.validation_mode == "direct"
     assert report.source_compile == "failed"
-    assert report.source_error_type == "VyperException"
+    assert report.source_error_type == error_type
     assert decision.status == "blocked"
 
 
-@pytest.mark.parametrize("target_loads_module", [True, False])
-def test_library_module_keeps_only_consumers_whose_target_compile_loaded_it(
-    monkeypatch, tmp_path: Path, target_loads_module: bool
+@pytest.mark.parametrize(
+    ("target_evidence", "target_vyper", "module_passes"),
+    [
+        ("initializes", None, True),
+        ("imports_only", None, False),
+        ("unavailable", None, False),
+        ("unavailable", "/bin/vyper", True),
+    ],
+)
+def test_library_module_checks_initialization_on_its_managed_target(
+    monkeypatch, tmp_path: Path, target_evidence: str, target_vyper: str | None, module_passes: bool,
 ) -> None:
     module = (tmp_path / "token.vy").resolve()
-    root_compile = CompileResult("passed", artifacts=SOURCE_ARTIFACTS, loaded_sources=frozenset({module}))
+    root_compile = CompileResult("passed", artifacts=SOURCE_ARTIFACTS, initialized_sources=frozenset({module}))
+    initialized_sources = {
+        "initializes": frozenset({module}),
+        "imports_only": frozenset(),
+        "unavailable": None,
+    }[target_evidence]
     target = CompileResult(
         "passed",
         artifacts=VALIDATION_ARTIFACTS,
-        loaded_sources=frozenset({module}) if target_loads_module else frozenset(),
+        initialized_sources=initialized_sources,
     )
 
-    batch, decision, root, _module = _library_module_batch(monkeypatch, tmp_path, root_compile, target)
+    batch, decision, root, _module = _library_module_batch(
+        monkeypatch, tmp_path, root_compile, target, target_vyper=target_vyper,
+    )
     report = batch.files[1].report
 
     assert report.validation_mode == "consumer-roots"
-    if target_loads_module:
+    if module_passes:
         assert report.consumer_roots == (root,)
         assert decision.status == "passed"
     else:
