@@ -139,6 +139,7 @@ def main() -> None:
             "stdout": process["stdout"],
             "stderr": process["stderr"],
             "rewrite_evidence": process.get("rewrite_evidence"),
+            "loaded_sources": process.get("loaded_sources"),
             "initialized_sources": process.get("initialized_sources"),
             **evidence,
         },
@@ -243,9 +244,10 @@ def _completed_worker_result(output: str, evidence_format: str | None) -> dict |
         evidence = metadata.get("evidence")
         if evidence_format and isinstance(evidence, dict):
             result["rewrite_evidence"] = {evidence_format: evidence}
-        initialized = metadata.get("initialized_sources")
-        if isinstance(initialized, list) and all(isinstance(path, str) for path in initialized):
-            result["initialized_sources"] = initialized
+        for field in ("loaded_sources", "initialized_sources"):
+            paths = metadata.get(field)
+            if isinstance(paths, list) and all(isinstance(path, str) for path in paths):
+                result[field] = paths
     return result
 
 
@@ -256,7 +258,12 @@ def _managed_compiler_worker(command: list[str], evidence_format: str | None) ->
     if len(captured) != 1 or required["returncode"] != 0:
         return
     metadata = {}
-    initialized = _initialized_source_paths(captured[0])
+    (data,) = captured
+    # The adapter exposes loaded imports even when they have no initialization.
+    source_ids = getattr(getattr(data, "input_bundle", None), "_source_ids", None)
+    if isinstance(source_ids, dict):
+        metadata["loaded_sources"] = sorted(str(Path(path).resolve()) for path in source_ids)
+    initialized = _initialized_source_paths(data)
     if initialized is not None:
         metadata["initialized_sources"] = initialized
     if evidence_format:
@@ -264,7 +271,7 @@ def _managed_compiler_worker(command: list[str], evidence_format: str | None) ->
             # Optional printers must never leak diagnostics into the required CLI
             # output or the worker's two JSON records.
             with contextlib.redirect_stdout(sys.stderr):
-                evidence = _collect_source_evidence(captured[0], evidence_format)
+                evidence = _collect_source_evidence(data, evidence_format)
             if evidence is not None:
                 metadata["evidence"] = evidence
         except Exception:

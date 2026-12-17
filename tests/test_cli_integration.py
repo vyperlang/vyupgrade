@@ -2528,6 +2528,32 @@ print('{"ast_type": "Module", "body": []}')
     assert payload["resolved_compiler"] == "0.4.3"
 
 
+def test_real_compiler_adapter_reports_stateless_import_as_loaded(tmp_path: Path) -> None:
+    helper = tmp_path / "helper.vy"
+    helper.write_text("@internal\n@pure\ndef answer() -> uint256:\n    return 42\n")
+    root = tmp_path / "root.vy"
+    root.write_text(
+        "from . import helper\n\n@external\n@pure\ndef answer() -> uint256:\n"
+        "    return helper.answer()\n"
+    )
+    result_path = tmp_path / "result.json"
+    runner = Path(__file__).parents[1] / "src" / "vyupgrade" / "compiler_runner.py"
+    subprocess.run(
+        [
+            str(find_uv_bin()), "run", "--no-project", "--with", "vyper==0.4.3", "python",
+            str(runner), str(result_path), "5", "managed", "", "--source-validation",
+            "vyper", "-f", "abi,method_identifiers,layout,bytecode,ast", str(root),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+
+    payload = json.loads(result_path.read_text(encoding="utf-8"))
+    assert payload["returncode"] == 0, payload
+    assert str(helper.resolve()) in payload["loaded_sources"]
+    assert payload["initialized_sources"] == []
+
+
 def test_managed_compiler_timeout_does_not_require_posix_alarms(tmp_path: Path) -> None:
     site, _bin_dir = _write_managed_vyper_environment(
         tmp_path,
