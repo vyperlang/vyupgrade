@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
@@ -301,15 +302,37 @@ def prepare_migrations(
 _Compilation = tuple[MigrationRequest, SourceCompileAttempt | None, str | None, CompileResult]
 
 
+_UNINITIALIZED_USES_ERROR = re.compile(
+    r"InitializerException: module `.+` is used but never initialized!"
+)
+
+
+def _is_uninitialized_uses_failure(result: CompileResult) -> bool:
+    if result.error_type == "InitializerException":
+        return True
+    if result.error_type != "VyperException" or not result.stderr:
+        return False
+
+    # Vyper flattens ExceptionList into text with unindented error headers and
+    # indented source annotations. Require every entry to identify an uninitialized use.
+    _, header, diagnostics = f"\n{result.stderr}".rpartition(
+        "\nvyper.exceptions.VyperException: Compilation failed with the following errors:\n\n"
+    )
+    if not header:
+        return False
+    messages = [line for line in diagnostics.splitlines() if line and not line[0].isspace()]
+    return len(messages) >= 2 and all(_UNINITIALIZED_USES_ERROR.fullmatch(line) for line in messages)
+
+
 def _validate_library_modules_through_consumers(
     compilations: list[_Compilation], snapshot: ImportClosure, config: Config
 ) -> list[_Compilation]:
     """Validate a project module that only a consumer root can initialize through those roots.
 
-    Vyper rejects a module with ``uses:`` as a compilation target, so its standalone compile fails
-    with ``InitializerException``; it is valid source wherever an importer initializes it. Such a
-    module takes its rewrite facts from the AST, which needs no compilation target, and its
-    validation from the project roots in the batch whose own source compile passed and loaded it.
+    A standalone compile can fail with one or more uninitialized ``uses:`` errors even though
+    the module is valid wherever an importer initializes it. Such a module takes its rewrite
+    facts from the AST, which needs no compilation target, and its validation from the project
+    roots in the batch whose own source compile passed and loaded it.
     The import scan only proposes those roots: it can't tell which of several candidate files
     the compiler picks. With no such root, the module keeps its standalone failure.
     """
@@ -320,7 +343,7 @@ def _validate_library_modules_through_consumers(
             request.role == "project"
             and request.path.suffix == ".vy"
             and source_compile.status == "failed"
-            and source_compile.error_type == "InitializerException"
+            and _is_uninitialized_uses_failure(source_compile)
         )
 
     loaded_by_root = {

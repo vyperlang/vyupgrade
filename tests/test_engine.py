@@ -427,7 +427,14 @@ _LIBRARY_ROOT = "# pragma version 0.4.3\nfrom . import token\ninitializes: token
 _LIBRARY_MODULE = "# pragma version 0.4.3\nfrom . import ownable\nuses: ownable\n"
 
 
-def _library_module_batch(monkeypatch, tmp_path: Path, root_compile: CompileResult, root_target: CompileResult):
+def _library_module_batch(
+    monkeypatch,
+    tmp_path: Path,
+    root_compile: CompileResult,
+    root_target: CompileResult,
+    *,
+    module_compile: CompileResult | None = None,
+):
     root = tmp_path / "main.vy"
     module = tmp_path / "token.vy"
     root.write_text(_LIBRARY_ROOT)
@@ -435,7 +442,9 @@ def _library_module_batch(monkeypatch, tmp_path: Path, root_compile: CompileResu
 
     def compile_source(path, config, source_version):
         if path == module:
-            return CompileResult("failed", stderr="uses ownable", error_type="InitializerException")
+            return module_compile or CompileResult(
+                "failed", stderr="uses ownable", error_type="InitializerException"
+            )
         return root_compile
 
     @contextmanager
@@ -479,6 +488,35 @@ def test_library_module_counts_only_a_passed_root_compile_that_loaded_it(
     assert report.consumer_roots == ()
     assert report.source_compile == "failed"
     assert report.source_error_type == "InitializerException"
+
+
+def test_library_module_with_mixed_compile_errors_keeps_standalone_failure(
+    monkeypatch, tmp_path: Path
+) -> None:
+    module = (tmp_path / "token.vy").resolve()
+    root_compile = CompileResult("passed", artifacts=SOURCE_ARTIFACTS, loaded_sources=frozenset({module}))
+    target = CompileResult("passed", artifacts=VALIDATION_ARTIFACTS, loaded_sources=frozenset({module}))
+    module_compile = CompileResult(
+        "failed",
+        stderr=(
+            "vyper.exceptions.VyperException: Compilation failed with the following errors:\n\n"
+            "InitializerException: module `ownable.vy` is used but never initialized!\n\n"
+            "  contract \"token.vy:3\", line 3:0\n\n"
+            "TypeMismatch: Given reference has type address, expected uint256\n\n"
+            "InitializerException: module `supply.vy` is used but never initialized!\n"
+        ),
+        error_type="VyperException",
+    )
+
+    batch, decision, _root, _module = _library_module_batch(
+        monkeypatch, tmp_path, root_compile, target, module_compile=module_compile
+    )
+
+    report = batch.files[1].report
+    assert report.validation_mode == "direct"
+    assert report.source_compile == "failed"
+    assert report.source_error_type == "VyperException"
+    assert decision.status == "blocked"
 
 
 @pytest.mark.parametrize("target_loads_module", [True, False])

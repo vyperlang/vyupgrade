@@ -1409,6 +1409,43 @@ def test_real_project_library_module_validates_through_its_project_consumer(
     assert "0.4.3" in next(output.rglob("token.vy")).read_text()
 
 
+def test_real_project_library_module_with_two_uses_validates_through_consumer(tmp_path: Path) -> None:
+    version = "0.5.0b2"
+    for name in ("balance", "supply"):
+        (tmp_path / f"{name}.vy").write_text(f"#pragma version {version}\nvalue: uint256\n")
+    library = tmp_path / "library.vy"
+    library.write_text(f"""#pragma version {version}
+from . import balance
+from . import supply
+uses: balance
+uses: supply
+
+@external
+@view
+def total() -> uint256:
+    return balance.value + supply.value
+""")
+    root = tmp_path / "main.vy"
+    root.write_text(f"""#pragma version {version}
+from . import balance
+from . import supply
+from . import library
+initializes: balance
+initializes: supply
+initializes: library[balance := balance, supply := supply]
+exports: library.total
+""")
+    report = tmp_path / "report.json"
+
+    code = main([str(tmp_path), "--target-version", version, "--report-json", str(report)])
+
+    validation = _project_files(report)[library]["validation"]
+    assert validation["mode"] == "consumer-roots"
+    assert validation["consumer_roots"] == [str(root)]
+    assert validation["decision"]["status"] == "passed"
+    assert code == 0
+
+
 def test_real_project_library_module_interfaces_split_in_its_consumer_scope(tmp_path: Path) -> None:
     project = tmp_path / "project"
     _write_library_module_project(
