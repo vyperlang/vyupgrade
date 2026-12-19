@@ -530,6 +530,12 @@ dev-dependencies = ["vyper==0.4.1"]
     calls: list[list[str]] = []
     requests: list[CompilerEnvironmentRequest] = []
 
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        requests.append(request)
+        python = compiler._environment_python(request.environment)
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+
     def fake_run(command, **_kwargs):
         calls.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -546,7 +552,7 @@ dev-dependencies = ["vyper==0.4.1"]
             context=context,
             network_timeout=5.0,
             cwd=tmp_path,
-            compiler_hooks=CompilerHooks(provision_environment=requests.append),
+            compiler_hooks=CompilerHooks(provision_environment=provision),
         )
         environment_root = prepared[prepared.index("--project") + 1]
 
@@ -952,6 +958,28 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
         assert not result.compiler_started
 
 
+def test_hook_can_retry_when_it_does_not_create_an_interpreter(tmp_path, monkeypatch) -> None:
+    contract = _isolated_contract(tmp_path, monkeypatch)
+    command = _managed_command(contract)
+    context = DependencyContext(mode="isolated")
+    requests: list[CompilerEnvironmentRequest] = []
+
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        requests.append(request)
+        if len(requests) == 2:
+            python = compiler._environment_python(request.environment)
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+
+    hooks = CompilerHooks(provision_environment=provision)
+    with pytest.raises(ProjectEnvironmentError, match="did not create an executable"):
+        _provision_environment(command, context=context, network_timeout=5, cwd=None, compiler_hooks=hooks)
+    python = _provision_environment(command, context=context, network_timeout=5, cwd=None, compiler_hooks=hooks)
+
+    assert python == compiler._environment_python(requests[1].environment)
+    assert requests[0].environment == requests[1].environment
+
+
 @pytest.mark.parametrize(
     ("suffix", "validate_target", "cleanup_fails"),
     [(".vy", False, False), (".vy", True, True), (".vyi", True, False), (".vyi", True, True)],
@@ -1066,6 +1094,38 @@ def test_adapter_hook_preserves_exception_if_result_cleanup_fails(
         compile_source_file(contract, config, "0.4.3")
 
     assert exc_info.value is failure
+
+
+def test_adapter_cleanup_failure_keeps_completed_compiler_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\n")
+    unlink = Path.unlink
+    result_path: Path | None = None
+
+    def run(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        nonlocal result_path
+        result_path = invocation.result_path
+        result_path.write_text(
+            '{"state":"complete","compiler_started":true,"returncode":0,"completion_status":"completed"}'
+        )
+        return subprocess.CompletedProcess(invocation.argv, 0, stdout="", stderr="")
+
+    def unlink_result(path: Path, missing_ok: bool = False) -> None:
+        if path == result_path:
+            raise PermissionError("could not remove adapter result")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_result)
+    config = Config(paths=(contract,), source_vyper="vyper", compiler_hooks=CompilerHooks(run_adapter=run))
+
+    result = compile_source_file(contract, config, "0.4.3")
+
+    assert result.failure_origin == "adapter"
+    assert result.compiler_started
+    assert result.completion_status == "completed"
+    assert result.exit_status.code == 0
 
 
 def test_explicit_compiler_is_not_provisioned(tmp_path, monkeypatch) -> None:

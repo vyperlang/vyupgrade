@@ -2366,15 +2366,18 @@ def _run_compiler_process(
         else:
             cleanup_error = None
     if cleanup_error is not None:
-        return _CompilerProcess(
-            command=full,
-            context=context,
-            failure_origin="environment",
-            error=str(cleanup_error),
-            compiler_authority=authority,
-            compiler_declarations=declarations,
+        return _compiler_cleanup_failure(
+            result, "environment", f"could not remove compiler project mirror: {cleanup_error}"
         )
     return result
+
+
+def _compiler_cleanup_failure(
+    result: _CompilerProcess, origin: FailureOrigin, detail: str
+) -> _CompilerProcess:
+    if result.returncode != 0:
+        return result
+    return replace(result, returncode=None, failure_origin=origin, error=detail)
 
 
 def _provision_environment(
@@ -2404,8 +2407,9 @@ def _provision_environment(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise ProjectEnvironmentError(timeout_error)
-        if key in _PROVISIONED_ENVIRONMENTS:
-            return adapter_python
+        with _PROVISIONING_LOCKS_LOCK:
+            if key in _PROVISIONED_ENVIRONMENTS:
+                return adapter_python
         try:
             environment.parent.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -2420,7 +2424,10 @@ def _provision_environment(
             )
             if time.monotonic() >= deadline:
                 raise ProjectEnvironmentError(timeout_error)
-        _PROVISIONED_ENVIRONMENTS.add(key)
+            if not adapter_python.is_file() or not os.access(adapter_python, os.X_OK):
+                raise ProjectEnvironmentError(f"compiler provisioning did not create an executable: {adapter_python}")
+        with _PROVISIONING_LOCKS_LOCK:
+            _PROVISIONED_ENVIRONMENTS.add(key)
         return adapter_python
     finally:
         lock.release()
@@ -2605,6 +2612,7 @@ def _run_compiler_adapter(
     adapter_python: Path | None,
     run_adapter: Callable[[CompilerAdapterInvocation], subprocess.CompletedProcess[str]] | None = None,
 ) -> _CompilerProcess:
+    completed: _CompilerProcess | None = None
     try:
         with _compiler_adapter_result_path() as result_path:
             invocation = CompilerAdapterInvocation(
@@ -2681,19 +2689,23 @@ def _run_compiler_adapter(
                         -process.returncode if signaled else None,
                     ),
                 )
-            return _compiler_process_from_payload(
+            completed = _compiler_process_from_payload(
                 command,
                 context,
                 payload,
                 compiler_authority=compiler_authority,
                 compiler_declarations=compiler_declarations,
             )
+            return completed
     except OSError as exc:
+        detail = f"could not handle compiler adapter result file: {exc}"
+        if completed is not None:
+            return _compiler_cleanup_failure(completed, "adapter", detail)
         return _CompilerProcess(
             command=command,
             context=context,
             failure_origin="adapter",
-            error=f"could not handle compiler adapter result file: {exc}",
+            error=detail,
             compiler_authority=compiler_authority,
             compiler_declarations=compiler_declarations,
         )
