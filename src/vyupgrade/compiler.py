@@ -183,8 +183,8 @@ class CompilerHooks:
     """Optional execution hooks for Python callers.
 
     Parallel original-source compiles can call both hooks on multiple threads.
-    Provisioning is serialized for a given environment, and its steps are
-    iterated on the calling thread. Different environments and adapter launches
+    Provisioning is serialized for a given environment and runs on the
+    calling thread. Different environments and adapter launches
     can overlap, so callers must synchronize any state shared across invocations.
     """
 
