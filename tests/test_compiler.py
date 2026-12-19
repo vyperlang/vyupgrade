@@ -891,6 +891,46 @@ def test_duplicate_uv_provisioning_waits_and_coalesces(tmp_path, monkeypatch) ->
     assert [call[1] for call in calls] == ["venv", "pip"]
 
 
+def test_typed_provisioning_coalesces_by_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    contract = _isolated_contract(tmp_path, monkeypatch)
+    context = DependencyContext(mode="isolated")
+    first_command = _managed_command(contract, "0.4.1")
+    second_command = _managed_command(contract, "0.4.3")
+    first_started = threading.Event()
+    release_first = threading.Event()
+    requests: list[CompilerEnvironmentRequest] = []
+
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        requests.append(request)
+        if request.overlay_requirements == ("vyper==0.4.1",):
+            first_started.set()
+            assert release_first.wait(timeout=5)
+        python = compiler._environment_python(request.environment)
+        python.parent.mkdir(parents=True, exist_ok=True)
+        python.touch()
+        python.chmod(0o700)
+
+    hooks = CompilerHooks(provision_environment=provision)
+
+    def start(command: list[str]) -> Path | None:
+        return _provision_environment(command, context=context, network_timeout=5.0, cwd=None, compiler_hooks=hooks)
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        first = executor.submit(start, first_command)
+        try:
+            assert first_started.wait(timeout=5)
+            duplicate = executor.submit(start, first_command)
+            second = executor.submit(start, second_command)
+            other_python = second.result(timeout=5)
+            assert not first.done()
+        finally:
+            release_first.set()
+        assert first.result(timeout=5) == duplicate.result(timeout=5)
+        assert first.result() != other_python
+
+    assert [request.overlay_requirements for request in requests] == [("vyper==0.4.1",), ("vyper==0.4.3",)]
+
+
 def test_duplicate_uv_provisioning_wait_respects_network_timeout(
     tmp_path, monkeypatch
 ) -> None:
@@ -1120,7 +1160,11 @@ def test_adapter_cleanup_failure_keeps_completed_compiler_evidence(
     monkeypatch.setattr(Path, "unlink", unlink_result)
     config = Config(paths=(contract,), source_vyper="vyper", compiler_hooks=CompilerHooks(run_adapter=run))
 
-    result = compile_source_file(contract, config, "0.4.3")
+    try:
+        result = compile_source_file(contract, config, "0.4.3")
+    finally:
+        if result_path is not None:
+            unlink(result_path, missing_ok=True)
 
     assert result.failure_origin == "adapter"
     assert result.compiler_started
@@ -4915,11 +4959,11 @@ def test_compile_target_archive_cleans_temporary_output_on_failure(
     )
 
     assert result.status == "failed"
-    if parent_is_file:
-        assert result.stderr is not None
-        assert "Not a directory" in result.stderr
-    else:
-        assert result.stderr == "archive failed"
+    assert result.compiler_started
+    assert result.validated_sources == (
+        ContentIdentity(str(entry.resolve()), sha256(staged.read_bytes()).hexdigest()),
+    )
+    assert result.stderr == "archive failed"
     assert not output.exists()
     assert list(tmp_path.glob(".out.vyz.vyupgrade-*")) == []
 

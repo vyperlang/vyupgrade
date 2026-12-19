@@ -736,8 +736,8 @@ def compile_target_archive(
         result = _publish_target_archive(process, path, staged, overlay, tmp_out, output)
     finally:
         cleanup_error = _remove_temporary_files(tmp_out)
-    if cleanup_error is not None:
-        return _failed_compile_result(replace(process, failure_origin="adapter"), str(cleanup_error))
+    if cleanup_error is not None and result.status == "passed":
+        return replace(result, status="failed", artifacts=None, failure_origin="adapter", stderr=str(cleanup_error))
     return result
 
 
