@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add Python hooks for provisioning compiler environments from a typed request
+  and wrapping compiler adapter launches.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

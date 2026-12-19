@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import shutil
+import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -20,7 +24,7 @@ def _write_closure_fixture(
     project.parent.mkdir(parents=True)
     dependency.parent.mkdir(parents=True)
     (project_root / "pyproject.toml").write_text(
-        '[project]\nname = "closure-project"\n', encoding="utf-8"
+        '[project]\nname = "closure-project"\nversion = "0.1.0"\n', encoding="utf-8"
     )
     project.write_text("# @version 0.3.10\nfrom depkg import util, IUtil\n", encoding="utf-8")
     dependency.write_text("# @version 0.3.10\nVALUE: constant(uint256) = 1\n", encoding="utf-8")
@@ -325,6 +329,145 @@ def test_write_closure_archive_missing_entry_fails(tmp_path: Path) -> None:
     assert result.error is not None
     assert str(missing) in result.error
     assert not output.exists()
+
+
+def test_write_closure_archive_propagates_provisioning_error(tmp_path: Path) -> None:
+    entry = tmp_path / "contract.vy"
+    source = "#pragma version 0.4.3\n"
+    invalid_parent = tmp_path / "file"
+    invalid_parent.touch()
+    output = invalid_parent / "out.vyz"
+    failure = OSError("provisioning infrastructure unavailable")
+
+    def provision(request: compiler.CompilerEnvironmentRequest) -> None:
+        assert request.cwd is not None
+        assert request.cwd != entry.parent
+        assert (request.cwd / entry.name).read_text(encoding="utf-8") == source
+        raise failure
+
+    config = Config(paths=(entry,), compiler_hooks=compiler.CompilerHooks(provision_environment=provision))
+    with pytest.raises(OSError) as exc_info:
+        write_closure_archive(output, entry, {entry: source}, config)
+
+    assert exc_info.value is failure
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("compile_failed", [False, True])
+def test_write_closure_archive_reports_overlay_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compile_failed: bool
+) -> None:
+    entry = tmp_path / "contract.vy"
+    sources = {entry: "#pragma version 0.4.3\n"}
+    real_overlay = compiler.target_overlay
+
+    @contextmanager
+    def failing_overlay(
+        sources: Mapping[Path, str],
+        target_version: str,
+        search_paths: tuple[Path, ...],
+        *,
+        include_dependencies: bool,
+        snapshot: compiler.ImportClosure | None,
+    ) -> Iterator[compiler.TargetOverlay | None]:
+        with real_overlay(
+            sources, target_version, search_paths,
+            include_dependencies=include_dependencies, snapshot=snapshot,
+        ) as overlay:
+            yield overlay
+        raise OSError("overlay cleanup failed")
+
+    monkeypatch.setattr(compiler, "target_overlay", failing_overlay)
+    compiled = (
+        compiler.CompileResult("failed", stderr="invalid source", failure_origin="compiler")
+        if compile_failed else compiler.CompileResult("passed")
+    )
+    monkeypatch.setattr(compiler, "compile_target_archive", lambda *_args: compiled)
+
+    result = write_closure_archive(tmp_path / "out.vyz", entry, sources, Config(paths=(entry,)))
+
+    assert result.status == "failed"
+    expected = "invalid source\noverlay cleanup failed" if compile_failed else "overlay cleanup failed"
+    assert result.error == expected
+
+
+def test_write_closure_archive_reports_adapter_result_file_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = tmp_path / "contract.vy"
+    sources = {entry: "#pragma version 0.4.3\n"}
+
+    def refuse_result_file(*, prefix: str, suffix: str, delete: bool) -> None:
+        raise PermissionError("cannot create adapter result file")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", refuse_result_file)
+    config = Config(
+        paths=(entry,),
+        target_vyper="vyper",
+        compiler_hooks=compiler.CompilerHooks(
+            provision_environment=lambda _request: pytest.fail("explicit compiler was provisioned")
+        ),
+    )
+    result = write_closure_archive(tmp_path / "out.vyz", entry, sources, config)
+
+    assert result.status == "failed"
+    assert "cannot create adapter result file" in (result.error or "")
+
+
+def test_write_closure_archive_reports_project_mirror_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources, search_paths, (entry, _, _) = _write_closure_fixture(tmp_path)
+    copyfile = shutil.copyfile
+
+    def refuse_project_copy(
+        source: str | Path, destination: str | Path, *, follow_symlinks: bool = True
+    ) -> str | Path:
+        if any(part.startswith("vyupgrade-project-") for part in Path(destination).parts):
+            raise PermissionError("cannot copy compiler project")
+        return copyfile(source, destination, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(shutil, "copyfile", refuse_project_copy)
+    config = Config(
+        paths=(entry,),
+        compiler_search_paths=search_paths,
+        compiler_hooks=compiler.CompilerHooks(
+            provision_environment=lambda _request: pytest.fail("provisioned after mirror failure")
+        ),
+    )
+    result = write_closure_archive(tmp_path / "out.vyz", entry, sources, config)
+
+    assert result.status == "failed"
+    assert "cannot copy compiler project" in (result.error or "")
+
+
+def test_write_closure_archive_preserves_callback_error_during_mirror_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources, search_paths, (entry, _, _) = _write_closure_fixture(tmp_path)
+    failure = OSError("provisioning infrastructure unavailable")
+
+    class FailingProjectCleanup(tempfile.TemporaryDirectory):
+        def cleanup(self) -> None:
+            super().cleanup()
+            if Path(self.name).name.startswith("vyupgrade-project-"):
+                raise PermissionError("cannot remove compiler project")
+
+    def provision(request: compiler.CompilerEnvironmentRequest) -> None:
+        assert request.project is not None
+        assert request.project.name.startswith("vyupgrade-project-")
+        raise failure
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", FailingProjectCleanup)
+    config = Config(
+        paths=(entry,),
+        compiler_search_paths=search_paths,
+        compiler_hooks=compiler.CompilerHooks(provision_environment=provision),
+    )
+    with pytest.raises(OSError) as exc_info:
+        write_closure_archive(tmp_path / "out.vyz", entry, sources, config)
+
+    assert exc_info.value is failure
 
 
 @pytest.mark.parametrize("destination", ["entry", "dependency-symlink"])

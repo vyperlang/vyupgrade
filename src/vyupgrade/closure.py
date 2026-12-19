@@ -4,6 +4,7 @@ import os
 import stat
 
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -164,6 +165,7 @@ def write_closure_archive(
     *, snapshot: compiler.ImportClosure | None = None,
 ) -> ClosureWriteResult:
     resolved = output
+    staging = ExitStack()
     try:
         resolved = output.resolve()
         if entry not in sources:
@@ -174,30 +176,42 @@ def write_closure_archive(
                 f"archive entry is missing from closure sources: {entry}",
             )
         snapshot = snapshot or compiler.resolve_import_closure(sources, config.compiler_search_paths)
-        members = snapshot.files
-        if resolved in members:
+        if resolved in snapshot.files:
             return ClosureWriteResult(
                 "failed",
                 resolved,
                 (),
                 f"refusing to overwrite closure source with archive: {resolved}",
             )
-        with compiler.target_overlay(
-            sources,
-            config.target_version,
-            config.compiler_search_paths,
-            include_dependencies=True,
-            snapshot=snapshot,
-        ) as overlay:
-            assert overlay is not None
-            result = compiler.compile_target_archive(
-                entry, sources[entry], config, overlay, resolved
+        overlay = staging.enter_context(
+            compiler.target_overlay(
+                sources,
+                config.target_version,
+                config.compiler_search_paths,
+                include_dependencies=True,
+                snapshot=snapshot,
             )
-        if result.status == "passed":
-            return ClosureWriteResult("written", resolved, (resolved,))
-        return ClosureWriteResult("failed", resolved, (), result.stderr)
+        )
     except (compiler.OverlayLayoutConflictError, OSError) as exc:
         return ClosureWriteResult("failed", resolved, (), str(exc))
+
+    cleanup_error: OSError | None = None
+    try:
+        assert overlay is not None
+        result = compiler.compile_target_archive(entry, sources[entry], config, overlay, resolved)
+    finally:
+        try:
+            staging.close()
+        except OSError as exc:
+            cleanup_error = exc
+    if cleanup_error is not None:
+        detail = str(cleanup_error)
+        if result.status != "passed" and result.stderr:
+            detail = f"{result.stderr}\n{detail}"
+        return ClosureWriteResult("failed", resolved, (), detail)
+    if result.status == "passed":
+        return ClosureWriteResult("written", resolved, (resolved,))
+    return ClosureWriteResult("failed", resolved, (), result.stderr)
 
 
 def closure_relative_files(

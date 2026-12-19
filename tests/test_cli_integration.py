@@ -8,7 +8,10 @@ import shutil
 import subprocess
 import zipfile
 import sys
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from uv import find_uv_bin
@@ -17,6 +20,10 @@ from vyupgrade import __version__
 from vyupgrade.cli import main
 from vyupgrade.compiler import (
     CompileResult,
+    CompilerAdapterInvocation,
+    CompilerEnvironmentRequest,
+    CompilerHooks,
+    OverlayLayoutConflictError,
     compare_artifact_details,
     compare_artifacts,
     compile_source_file,
@@ -910,6 +917,20 @@ def balanceOf(owner: address) -> uint256: ...
     assert file["validation"]["decision"]["status"] == "passed"
 
 
+def test_cli_propagates_provisioning_error_during_target_validation(tmp_path: Path) -> None:
+    interface = tmp_path / "IToken.vyi"
+    interface.write_text("@external\ndef balanceOf(owner: address) -> uint256: ...\n", encoding="utf-8")
+    failure = OverlayLayoutConflictError("callback failed")
+
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        raise failure
+
+    with pytest.raises(OverlayLayoutConflictError) as exc_info:
+        main([str(interface)], compiler_hooks=CompilerHooks(provision_environment=provision))
+
+    assert exc_info.value is failure
+
+
 def test_invalid_standalone_interface_is_not_written(tmp_path: Path) -> None:
     interface = tmp_path / "IBroken.vyi"
     original = "# @version 0.3.10\n@external\ndef broken(: ...\n"
@@ -1430,6 +1451,81 @@ def test_real_compiler_closure_archive_round_trips(tmp_path: Path) -> None:
         }
     ]
     assert {path: path.read_bytes() for path in before} == before
+
+
+def test_real_cli_compiler_hooks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    contract = tmp_path / "contract.vy"
+    contract.write_text("#pragma version 0.4.3\nvalue: public(uint256)\n", encoding="utf-8")
+    archive = tmp_path / "out.vyz"
+    environments: list[Path] = []
+    invocations: list[CompilerAdapterInvocation] = []
+
+    def provision(request: CompilerEnvironmentRequest) -> None:
+        assert request.project is None
+        assert request.python == "3.11"
+        assert request.overlay_requirements == ("vyper==0.4.3",)
+        subprocess.run(
+            [request.uv, "venv", "--no-project", "--python", request.python, str(request.environment)],
+            cwd=request.cwd,
+            timeout=request.timeout,
+            check=True,
+        )
+        python = request.environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        subprocess.run(
+            [
+                request.uv, "pip", "install", "--no-build", "--python", str(python),
+                *request.overlay_requirements,
+            ],
+            cwd=request.cwd,
+            timeout=request.timeout,
+            check=True,
+        )
+        (request.environment / "checked").touch()
+        environments.append(request.environment)
+
+    def run(invocation: CompilerAdapterInvocation) -> subprocess.CompletedProcess[str]:
+        invocations.append(invocation)
+        assert (Path(invocation.interpreter).parent.parent / "checked").is_file()
+        with TemporaryDirectory(dir=tmp_path) as scratch:
+            relocated = replace(invocation, result_path=Path(scratch) / "result.json")
+            try:
+                return relocated.run()
+            finally:
+                if relocated.result_path.is_file():
+                    relocated.result_path.replace(invocation.result_path)
+
+    @dataclass(frozen=True)
+    class ValueEqualHooks(CompilerHooks):
+        pass
+
+    hooks = ValueEqualHooks(provision_environment=provision, run_adapter=run)
+    assert main(
+        [
+            str(contract), "--include-dependencies", "--closure-archive", str(archive),
+            "--source-python", "3.11", "--target-python", "3.11",
+        ],
+        compiler_hooks=hooks,
+    ) == 0
+
+    assert len(environments) == 1
+    assert any(invocation.cwd is not None for invocation in invocations)
+    assert all(not invocation.result_path.exists() for invocation in invocations)
+    assert zipfile.is_zipfile(archive)
+
+    copied_hooks = deepcopy(hooks)
+    assert copied_hooks == hooks
+    result = compile_source_file(
+        contract,
+        Config(
+            paths=(contract,),
+            source_python="3.11",
+            compiler_hooks=copied_hooks,
+        ),
+        "0.4.3",
+    )
+    assert result.status == "passed", result.stderr
+    assert len(set(environments)) == 2
 
 
 def test_real_compiler_archive_floor_0_4_0(tmp_path: Path, capsys) -> None:

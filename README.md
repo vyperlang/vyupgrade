@@ -223,6 +223,43 @@ network-timeout = 300
 - `8` — the post-write test command failed, timed out, or could not start.
 - `9` — migration planning or the rollback-aware write transaction failed.
 
+## Embedding in Python
+
+Pass `compiler_hooks=CompilerHooks(...)` to `vyupgrade.cli.main(argv, ...)` or
+set it on `vyupgrade.models.Config` when calling compiler functions directly.
+Import `CompilerHooks` from `vyupgrade.compiler`. Both hooks are optional.
+
+- `provision_environment(request)` receives a frozen `CompilerEnvironmentRequest`
+  from `vyupgrade.compiler`. Populate the virtual environment at
+  `request.environment` and return `None`. The request supplies the effective
+  project directory or mirror (`project`, or `None` for an isolated compile),
+  the Python spec (`python`, or `None` for project interpreter selection),
+  dependency settings (`frozen`, `no_default_groups`, `groups`, `extras`),
+  additional compiler packages (`overlay_requirements`), the `uv` executable
+  and working directory (`cwd`).
+  The callback runs under the environment's provisioning lock. Use `timeout`
+  as the total number of seconds left after waiting for that lock.
+  Raise `ProjectEnvironmentError` from `vyupgrade.compiler` to report a
+  provisioning failure. Other callback exceptions propagate to the caller.
+  Successful environments are cached for the lifetime of the Python process.
+  Temporary project mirrors are removed after the compile. Install dependencies
+  so they remain usable after the mirror is removed, for example with
+  `uv sync --no-editable`.
+  Reuse the same `CompilerHooks` instance while the provisioning policy stays
+  fixed, and create a new instance when it changes.
+- `run_adapter(invocation)` receives a `CompilerAdapterInvocation` and returns
+  a `subprocess.CompletedProcess[str]` with captured output. Use `invocation.run()`
+  to launch the adapter, or `invocation.run(argv=wrapped_argv)` to retain its working
+  directory, environment, timeout and output capture with a wrapped command.
+  To redirect the adapter's result file, use
+  `dataclasses.replace(invocation, result_path=other_path)` and the resulting
+  `argv`. Move the result back to the original `invocation.result_path` before
+  returning or propagating a timeout, if a result was written. Signal timeouts
+  with `subprocess.TimeoutExpired` and launch failures with `OSError`.
+
+The adapter hook covers source, target and archive compiler launches.
+Project discovery, interpreter selection and lock checks still run separately.
+
 ## Coverage
 
 Rewrites carry a `VY###` code and diagnostics a `VYD###` code. Where the source
