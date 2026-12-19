@@ -205,7 +205,10 @@ def write_closure_archive(
         except OSError as exc:
             cleanup_error = exc
     if cleanup_error is not None:
-        return ClosureWriteResult("failed", resolved, (), str(cleanup_error))
+        detail = str(cleanup_error)
+        if result.status != "passed" and result.stderr:
+            detail = f"{result.stderr}\n{detail}"
+        return ClosureWriteResult("failed", resolved, (), detail)
     if result.status == "passed":
         return ClosureWriteResult("written", resolved, (resolved,))
     return ClosureWriteResult("failed", resolved, (), result.stderr)

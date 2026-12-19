@@ -353,8 +353,9 @@ def test_write_closure_archive_propagates_provisioning_error(tmp_path: Path) -> 
     assert not output.exists()
 
 
+@pytest.mark.parametrize("compile_failed", [False, True])
 def test_write_closure_archive_reports_overlay_cleanup_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compile_failed: bool
 ) -> None:
     entry = tmp_path / "contract.vy"
     sources = {entry: "#pragma version 0.4.3\n"}
@@ -377,14 +378,17 @@ def test_write_closure_archive_reports_overlay_cleanup_error(
         raise OSError("overlay cleanup failed")
 
     monkeypatch.setattr(compiler, "target_overlay", failing_overlay)
-    monkeypatch.setattr(
-        compiler, "compile_target_archive", lambda *_args: compiler.CompileResult("passed")
+    compiled = (
+        compiler.CompileResult("failed", stderr="invalid source", failure_origin="compiler")
+        if compile_failed else compiler.CompileResult("passed")
     )
+    monkeypatch.setattr(compiler, "compile_target_archive", lambda *_args: compiled)
 
     result = write_closure_archive(tmp_path / "out.vyz", entry, sources, Config(paths=(entry,)))
 
     assert result.status == "failed"
-    assert result.error == "overlay cleanup failed"
+    expected = "invalid source\noverlay cleanup failed" if compile_failed else "overlay cleanup failed"
+    assert result.error == expected
 
 
 def test_write_closure_archive_reports_adapter_result_file_error(

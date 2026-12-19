@@ -998,9 +998,13 @@ def test_provisioning_hook_can_refuse_environment(tmp_path: Path) -> None:
         assert not result.compiler_started
 
 
-def test_hook_can_retry_when_it_does_not_create_an_interpreter(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("executable", ["uv", "uv.exe"])
+def test_hook_can_retry_when_it_does_not_create_an_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, executable: str
+) -> None:
     contract = _isolated_contract(tmp_path, monkeypatch)
     command = _managed_command(contract)
+    command[0] = str(tmp_path / executable)
     context = DependencyContext(mode="isolated")
     requests: list[CompilerEnvironmentRequest] = []
 

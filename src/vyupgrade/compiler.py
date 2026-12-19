@@ -3394,7 +3394,7 @@ def _uv_run_command_index(command: Sequence[str]) -> int:
 
 
 def _is_uv_run_command(command: Sequence[str]) -> bool:
-    return len(command) >= 3 and Path(command[0]).name == "uv" and command[1] == "run"
+    return len(command) >= 3 and Path(command[0]).name.lower() in {"uv", "uv.exe"} and command[1] == "run"
 
 
 def _project_has_vyper_requirement(pyproject: Path) -> bool:
