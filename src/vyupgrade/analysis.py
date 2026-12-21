@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import tokenize
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -109,10 +110,9 @@ class SourceFacts:
             head = head.outer
 
     def vars_at_line(
-        self, line_number: int, inferred_loop_types: dict[int, str] | None = None,
-        *, include_globals: bool = True,
+        self, line_number: int, inferred_loop_types: dict[int, str] | None = None
     ) -> dict[str, str]:
-        variables = {**self.global_vars, **self.storage_vars} if include_globals else {}
+        variables = {**self.global_vars, **self.storage_vars}
         for binding in self._visible_bindings(line_number):
             typ = binding.type_name
             if typ is None and binding.loop_line is not None and inferred_loop_types:
@@ -123,6 +123,14 @@ class SourceFacts:
             else:
                 variables[binding.name] = typ
         return variables
+
+    def local_type_at_line(self, line_number: int, name: str) -> str | None:
+        name = unicodedata.normalize("NFKC", name)
+        for binding in self._visible_bindings(line_number):
+            if unicodedata.normalize("NFKC", binding.name) == name:
+                typ = binding.type_name
+                return _strip_outer_parens(typ) if typ is not None else None
+        return None
 
     def return_type_at_line(self, line_number: int) -> str | None:
         for start, return_type in sorted(self.function_returns.items()):
@@ -251,7 +259,7 @@ def parse_source_facts(source: str) -> SourceFacts:
                     if last.string != ":":
                         # A single-line suite shares its row with the header.
                         visible = pending
-            elif len(tokens) > 1 and tokens[1].string == ":":
+            elif first.string == "(" or (len(tokens) > 1 and tokens[1].string == ":"):
                 if decl := _parse_var_decl(_statement_text(tokens), _known_type_names(facts)):
                     name, typ = decl
                     facts.local_declarations[row] = decl
@@ -715,13 +723,14 @@ def _parse_params(params: str) -> dict[str, str]:
 def _parse_var_decl(line: str, known_types: set[str] | None = None) -> tuple[str, str] | None:
     if line.startswith(("event ", "struct ", "interface ", "flag ", "enum ", "implements:")):
         return None
-    match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^=#]+)", line)
+    match = re.match(r"([^:]+):\s*([^=#]+)", line)
     if not match:
         return None
+    name = _strip_outer_parens(match.group(1).strip())
     type_name = _strip_default(match.group(2).strip().rstrip(","))
-    if not _looks_like_type(type_name, known_types or set()):
+    if not name.isidentifier() or not _looks_like_type(type_name, known_types or set()):
         return None
-    return match.group(1), type_name
+    return name, type_name
 
 
 def _strip_default(type_part: str) -> str:

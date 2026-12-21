@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from itertools import takewhile
 
 from ..analysis import (
     SourceFacts,
@@ -81,11 +82,7 @@ def _integer_division(
                 _integerish_expression(line[slash_col + 1 :], vars_for_line, facts)
                 and line.lstrip().startswith("assert ")
                 and "decimal" not in line
-                and not (
-                    right_type == "decimal"
-                    and right in facts.vars_at_line(line_no, include_globals=False)
-                    and not source[match.end() :].lstrip()[: len(right) + 1].isidentifier()
-                )
+                and not _is_decimal_local_divisor(source[match.end() :], line_no, facts)
             )
         ):
             if not rule_context.is_enabled("VY050"):
@@ -110,6 +107,14 @@ def _integer_division(
                     )
                 )
     return apply_edits(source, edits), fixes, diagnostics
+
+
+def _is_decimal_local_divisor(text: str, line_no: int, facts: SourceFacts) -> bool:
+    text = text.lstrip()
+    name = "".join(takewhile(lambda char: ("_" + char).isidentifier(), text))
+    if not name.isidentifier() or text[len(name) :].lstrip().startswith((".", "[", "(")):
+        return False
+    return facts.local_type_at_line(line_no, name) == "decimal"
 
 
 def _sqrt(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:

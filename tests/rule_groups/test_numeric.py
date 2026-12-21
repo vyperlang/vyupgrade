@@ -883,6 +883,32 @@ def f(x: decimal, y: decimal, n: uint256) -> bool:
 
 
 @pytest.mark.parametrize(
+    ("declaration", "divisor"),
+    [
+        ("(y): decimal = 1.0", "y"),
+        ("y: (decimal) = 1.0", "y"),
+        ("x1: decimal = 1.0", "x\N{FULLWIDTH DIGIT ONE}"),
+    ],
+)
+def test_decimal_local_divisor_in_compound_assert_is_preserved(
+    config, declaration: str, divisor: str
+) -> None:
+    assertion = f"assert (x / {divisor} > 0.0) and (n == 1)"
+    source = f"""# @version 0.3.10
+@external
+def f(n: uint256) -> bool:
+    x: decimal = 2.0
+    {declaration}
+    {assertion}
+    return True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert assertion in result.source
+
+
+@pytest.mark.parametrize(
     "statement",
     [
         "assert (abs(n) / d > 0) and (n == 1)",
