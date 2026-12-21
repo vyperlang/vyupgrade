@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from itertools import takewhile
 
 from ..analysis import (
     SourceFacts,
@@ -55,7 +56,8 @@ def _integer_division(
             continue
         left = _read_left_operand(source, match.start())
         right = _read_right_operand(source, match.end())
-        vars_for_line = facts.vars_at_line(line_number(source, match.start()))
+        line_no = line_number(source, match.start())
+        vars_for_line = facts.vars_at_line(line_no)
         left_type = infer_expr_type(left, vars_for_line, facts)
         right_type = infer_expr_type(right, vars_for_line, facts)
         slash_col = match.start() - line_start
@@ -80,6 +82,7 @@ def _integer_division(
                 _integerish_expression(line[slash_col + 1 :], vars_for_line, facts)
                 and line.lstrip().startswith("assert ")
                 and "decimal" not in line
+                and not _is_decimal_local_divisor(source[match.end() :], line_no, facts)
             )
         ):
             if not rule_context.is_enabled("VY050"):
@@ -88,7 +91,7 @@ def _integer_division(
             fixes.append(
                 Fix(
                     "VY050",
-                    line_number(source, match.start()),
+                    line_no,
                     "changed integer division to //",
                     "/",
                     "//",
@@ -99,11 +102,19 @@ def _integer_division(
                 diagnostics.append(
                     Diagnostic(
                         "VYD004",
-                        line_number(source, match.start()),
+                        line_no,
                         "cannot prove / operands are integer typed",
                     )
                 )
     return apply_edits(source, edits), fixes, diagnostics
+
+
+def _is_decimal_local_divisor(text: str, line_no: int, facts: SourceFacts) -> bool:
+    text = text.lstrip()
+    name = "".join(takewhile(lambda char: ("_" + char).isidentifier(), text))
+    if not name.isidentifier() or text[len(name) :].lstrip().startswith((".", "[", "(")):
+        return False
+    return facts.local_type_at_line(line_no, name) == "decimal"
 
 
 def _sqrt(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:

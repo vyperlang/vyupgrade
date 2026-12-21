@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -864,6 +866,105 @@ def f(amount: uint256, scale: decimal):
     assert "amount // 2" in result.source
     assert "scale / 2.0" in result.source
     assert any(diag.rule == "VYD001" for diag in result.diagnostics)
+
+
+@pytest.mark.parametrize("storage", ["", "y: uint256\n\n"])
+def test_decimal_division_in_compound_assert_is_preserved(config, storage: str) -> None:
+    source = f"""# @version 0.3.10
+{storage}@external
+def f(x: decimal, y: decimal, n: uint256) -> bool:
+    assert (x / y > 0.0) and (n == 1)
+    return True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert "assert (x / y > 0.0) and (n == 1)" in result.source
+
+
+@pytest.mark.parametrize(
+    ("function", "declaration", "divisor"),
+    [
+        ("f", "(y): decimal = 1.0", "y"),
+        ("f", "y: (decimal) = 1.0", "y"),
+        ("f", "x1: decimal = 1.0", "x\N{FULLWIDTH DIGIT ONE}"),
+        ("f", "y: decima\N{FULLWIDTH LATIN SMALL LETTER L} = 1.0", "y"),
+        ("f", "y: (decima\N{FULLWIDTH LATIN SMALL LETTER L}) = 1.0", "y"),
+        ("f\N{FULLWIDTH DIGIT ONE}", "y: decimal = 1.0", "y"),
+    ],
+)
+def test_decimal_local_divisor_in_compound_assert_is_preserved(
+    config, function: str, declaration: str, divisor: str
+) -> None:
+    assertion = f"assert (x / {divisor} > 0.0) and (n == 1)"
+    source = f"""# @version 0.3.10
+@external
+def {function}(n: uint256) -> bool:
+    x: decimal = 2.0
+    {declaration}
+    {assertion}
+    return True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert assertion in result.source
+
+
+def test_grouped_index_declaration_does_not_trigger_index_rewrite(config) -> None:
+    source = """# @version 0.3.10
+@external
+def f(i: int256) -> uint256:
+    a: uint256[2] = [10, 20]
+    (j): int256 = i
+    return a[j + 1]
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert "return a[j + 1]" in result.source
+
+
+def test_grouped_declaration_does_not_trigger_storage_division_rewrite(config) -> None:
+    source = """# @version 0.3.10
+rate: decimal
+
+@external
+def f() -> bool:
+    (rate): uint256 = convert(self.rate, uint256)
+    scale: decimal = 2.0
+    return (self.rate / scale > 0.0) and (rate == 1)
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert "return (self.rate / scale > 0.0) and (rate == 1)" in result.source
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "assert (abs(n) / d > 0) and (n == 1)",
+        "assert (n / abs(d) > 0) and (n == 1)",
+        "assert (abs(n) / (d + 1) > 0) and (n == 1)",
+        "ok: bool = n / abs(d) == 1",
+        "assert (floor(x) / max(d, 1) >= floor(y)) and (n == 1)",
+        "assert (floor (x) / d > 0) and (n == 1)",
+        "assert ((n if x > 0.0 else d) / d > 0) and (n == 1)",
+        "assert (abs(n) / x\N{FULLWIDTH DIGIT ONE} > 0) and (n == 1)",
+    ],
+)
+def test_integer_division_in_comparison_is_rewritten(config, statement: str) -> None:
+    source = f"""# @version 0.3.10
+@external
+def f(n: int256, d: int256, x: decimal, y: decimal, x1: int256) -> bool:
+    {statement}
+    return True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert statement.replace(" / ", " // ") in result.source
 
 
 def test_decimal_division_inside_integer_convert_is_not_rewritten(config) -> None:
