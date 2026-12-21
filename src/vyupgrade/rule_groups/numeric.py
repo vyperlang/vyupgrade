@@ -55,7 +55,8 @@ def _integer_division(
             continue
         left = _read_left_operand(source, match.start())
         right = _read_right_operand(source, match.end())
-        vars_for_line = facts.vars_at_line(line_number(source, match.start()))
+        line_no = line_number(source, match.start())
+        vars_for_line = facts.vars_at_line(line_no)
         left_type = infer_expr_type(left, vars_for_line, facts)
         right_type = infer_expr_type(right, vars_for_line, facts)
         slash_col = match.start() - line_start
@@ -80,6 +81,11 @@ def _integer_division(
                 _integerish_expression(line[slash_col + 1 :], vars_for_line, facts)
                 and line.lstrip().startswith("assert ")
                 and "decimal" not in line
+                and not (
+                    right_type == "decimal"
+                    and right in facts.vars_at_line(line_no, include_globals=False)
+                    and not source[match.end() :].lstrip()[: len(right) + 1].isidentifier()
+                )
             )
         ):
             if not rule_context.is_enabled("VY050"):
@@ -88,7 +94,7 @@ def _integer_division(
             fixes.append(
                 Fix(
                     "VY050",
-                    line_number(source, match.start()),
+                    line_no,
                     "changed integer division to //",
                     "/",
                     "//",
@@ -99,7 +105,7 @@ def _integer_division(
                 diagnostics.append(
                     Diagnostic(
                         "VYD004",
-                        line_number(source, match.start()),
+                        line_no,
                         "cannot prove / operands are integer typed",
                     )
                 )

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
@@ -864,6 +866,46 @@ def f(amount: uint256, scale: decimal):
     assert "amount // 2" in result.source
     assert "scale / 2.0" in result.source
     assert any(diag.rule == "VYD001" for diag in result.diagnostics)
+
+
+@pytest.mark.parametrize("storage", ["", "y: uint256\n\n"])
+def test_decimal_division_in_compound_assert_is_preserved(config, storage: str) -> None:
+    source = f"""# @version 0.3.10
+{storage}@external
+def f(x: decimal, y: decimal, n: uint256) -> bool:
+    assert (x / y > 0.0) and (n == 1)
+    return True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert "assert (x / y > 0.0) and (n == 1)" in result.source
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "assert (abs(n) / d > 0) and (n == 1)",
+        "assert (n / abs(d) > 0) and (n == 1)",
+        "assert (abs(n) / (d + 1) > 0) and (n == 1)",
+        "ok: bool = n / abs(d) == 1",
+        "assert (floor(x) / max(d, 1) >= floor(y)) and (n == 1)",
+        "assert (floor (x) / d > 0) and (n == 1)",
+        "assert ((n if x > 0.0 else d) / d > 0) and (n == 1)",
+        "assert (abs(n) / x\N{FULLWIDTH DIGIT ONE} > 0) and (n == 1)",
+    ],
+)
+def test_integer_division_in_comparison_is_rewritten(config, statement: str) -> None:
+    source = f"""# @version 0.3.10
+@external
+def f(n: int256, d: int256, x: decimal, y: decimal, x1: int256) -> bool:
+    {statement}
+    return True
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert statement.replace(" / ", " // ") in result.source
 
 
 def test_decimal_division_inside_integer_convert_is_not_rewritten(config) -> None:
