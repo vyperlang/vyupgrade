@@ -27,7 +27,7 @@ INT_TYPE_RE = re.compile(
     r"u?int(?:8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256)?$"
 )
 DEF_RE = re.compile(
-    r"^\s*def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)(?:\s*->\s*([^:]+?))?\s*:\s*(\w+)?\s*$"
+    r"^\s*def\s+([^\s(]+)\s*\((.*?)\)(?:\s*->\s*([^:]+?))?\s*:\s*(\w+)?\s*$"
 )
 INTERFACE_RE = re.compile(r"^interface\s+([A-Za-z_][A-Za-z0-9_]*)(?:\([^)]*\))?[ \t]*:\s*$")
 STRUCT_RE = re.compile(r"^struct\s+([A-Za-z_][A-Za-z0-9_]*):\s*$")
@@ -43,6 +43,7 @@ class _Binding:
     type_name: str | None
     outer: _Binding | None
     loop_line: int | None = None
+    supplemental: bool = False
 
 
 @dataclass
@@ -96,15 +97,18 @@ class SourceFacts:
             binding = head
             while binding is not None and id(binding) not in seen:
                 seen.add(id(binding))
-                values.pop(binding.name, None)
+                if not binding.supplemental:
+                    values.pop(binding.name, None)
                 binding = binding.outer
         return values
 
-    def _visible_bindings(self, line_number: int) -> Iterator[_Binding]:
+    def _visible_bindings(
+        self, line_number: int, *, include_supplemental: bool = False
+    ) -> Iterator[_Binding]:
         head = self._bindings_by_line.get(line_number)
         seen = set()
         while head is not None:
-            if head.name not in seen:
+            if (include_supplemental or not head.supplemental) and head.name not in seen:
                 seen.add(head.name)
                 yield head
             head = head.outer
@@ -126,10 +130,10 @@ class SourceFacts:
 
     def local_type_at_line(self, line_number: int, name: str) -> str | None:
         name = unicodedata.normalize("NFKC", name)
-        for binding in self._visible_bindings(line_number):
+        for binding in self._visible_bindings(line_number, include_supplemental=True):
             if unicodedata.normalize("NFKC", binding.name) == name:
                 typ = binding.type_name
-                return _strip_outer_parens(typ) if typ is not None else None
+                return _strip_outer_parens(unicodedata.normalize("NFKC", typ)) if typ else None
         return None
 
     def return_type_at_line(self, line_number: int) -> str | None:
@@ -194,16 +198,17 @@ def parse_source_facts(source: str) -> SourceFacts:
                     decorators.append((tokens[1].string, row))
                 continue
             if function is not None:
-                facts.function_ends[function] = row - 1
+                if function in facts.function_vars:
+                    facts.function_ends[function] = row - 1
                 function = None
             header = _statement_text(tokens)
-            if first.string == "def" and (
-                match := DEF_RE.match(_function_signature_header(header))
+            if (
+                first.string == "def"
+                and (match := DEF_RE.match(_function_signature_header(header)))
+                and match[1].isidentifier()
             ):
                 function = row
-                _record_function(facts, row, match, decorators)
-                for name, typ in facts.function_params[match[1]].items():
-                    visible = _Binding(name, typ, visible)
+                visible = _record_function(facts, row, match, decorators, visible)
                 pending = visible
             elif match := INTERFACE_RE.match(header):
                 interface = match[1]
@@ -231,7 +236,12 @@ def parse_source_facts(source: str) -> SourceFacts:
                     facts.storage_vars[name] = storage_type
             decorators.clear()
         elif interface is not None:
-            if first.string == "def" and (match := DEF_RE.match(_statement_text(tokens))):
+            if (
+                first.string == "def"
+                and (match := DEF_RE.match(_statement_text(tokens)))
+                and match[1].isascii()
+                and match[1].isidentifier()
+            ):
                 method = _record_interface_method(facts, interface, match)
                 pending_method = method if match[4] is None else None
             elif pending_method and first.string in {"view", "pure", "nonpayable", "payable"}:
@@ -242,7 +252,9 @@ def parse_source_facts(source: str) -> SourceFacts:
                 name, typ = decl
                 facts.struct_fields[struct][name] = typ
         elif function is not None:
-            _record_assignment_rhs(tokens, facts)
+            supplemental = function not in facts.function_vars
+            if not supplemental:
+                _record_assignment_rhs(tokens, facts)
             if first.string == "for" and len(tokens) >= 4 and tokens[1].type == tokenize.NAME:
                 name = tokens[1].string
                 in_index = next((i for i, token in enumerate(tokens) if token.string == "in"), None)
@@ -252,25 +264,23 @@ def parse_source_facts(source: str) -> SourceFacts:
                         if tokens[2].string == ":" and in_index > 3
                         else None
                     )
-                    if typ is not None:
+                    if typ is not None and not supplemental:
                         facts.local_declarations[row] = name, typ
                         facts.function_vars[function][name] = typ
-                    pending = _Binding(name, typ, visible, loop_line=row)
+                    pending = _Binding(
+                        name, typ, visible, loop_line=row, supplemental=supplemental
+                    )
                     if last.string != ":":
                         # A single-line suite shares its row with the header.
                         visible = pending
             elif first.string == "(" or (len(tokens) > 1 and tokens[1].string == ":"):
-                if decl := _parse_var_decl(_statement_text(tokens), _known_type_names(facts)):
-                    name, typ = decl
-                    facts.local_declarations[row] = decl
-                    facts.function_vars[function][name] = typ
-                    visible = _Binding(name, typ, visible)
-                    scopes[-1] = (indent, visible)
-                    pending = visible
+                visible = _record_local(facts, function, tokens, visible)
+                scopes[-1] = (indent, visible)
+                pending = visible
         if visible is not None:
             for line in range(row, last.end[0] + 1):
                 facts._bindings_by_line[line] = visible
-    if function is not None:
+    if function in facts.function_vars:
         facts.function_ends[function] = source.count("\n") + int(not source.endswith("\n"))
     return facts
 
@@ -298,20 +308,44 @@ def _record_function(
     line_no: int,
     def_match: re.Match[str],
     decorators: list[tuple[str, int]],
-) -> None:
+    visible: _Binding | None,
+) -> _Binding | None:
     name = def_match.group(1)
-    facts.function_names[line_no] = name
-    facts.function_decorators[line_no] = tuple(name for name, _line in decorators)
-    facts.function_decorator_lines[line_no] = {
-        name: decorator_line for name, decorator_line in decorators
-    }
     params = _parse_params(def_match.group(2))
-    facts.function_vars[line_no] = params.copy()
-    facts.function_params[name] = params
-    if def_match.group(3):
-        return_type = def_match.group(3).strip()
-        facts.function_returns[line_no] = return_type
-        facts.function_return_names[name] = return_type
+    supplemental = not name.isascii()
+    if not supplemental:
+        facts.function_names[line_no] = name
+        facts.function_decorators[line_no] = tuple(name for name, _line in decorators)
+        facts.function_decorator_lines[line_no] = {
+            name: decorator_line for name, decorator_line in decorators
+        }
+        facts.function_vars[line_no] = params.copy()
+        facts.function_params[name] = params
+        if def_match.group(3):
+            return_type = def_match.group(3).strip()
+            facts.function_returns[line_no] = return_type
+            facts.function_return_names[name] = return_type
+    for param, typ in params.items():
+        visible = _Binding(param, typ, visible, supplemental=supplemental)
+    return visible
+
+
+def _record_local(
+    facts: SourceFacts, function: int, tokens: list[tokenize.TokenInfo], visible: _Binding | None
+) -> _Binding | None:
+    statement = _statement_text(tokens)
+    known_types = _known_type_names(facts)
+    decl = _parse_var_decl(statement, known_types)
+    supplemental = decl is None or function not in facts.function_vars
+    if decl is None:
+        decl = _parse_supplemental_local(statement, known_types)
+    if decl is None:
+        return visible
+    name, typ = decl
+    if not supplemental:
+        facts.local_declarations[tokens[0].start[0]] = decl
+        facts.function_vars[function][name] = typ
+    return _Binding(name, typ, visible, supplemental=supplemental)
 
 
 def _record_interface_method(facts: SourceFacts, interface: str, def_match: re.Match[str]) -> str:
@@ -723,14 +757,24 @@ def _parse_params(params: str) -> dict[str, str]:
 def _parse_var_decl(line: str, known_types: set[str] | None = None) -> tuple[str, str] | None:
     if line.startswith(("event ", "struct ", "interface ", "flag ", "enum ", "implements:")):
         return None
-    match = re.match(r"([^:]+):\s*([^=#]+)", line)
+    match = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^=#]+)", line)
     if not match:
         return None
-    name = _strip_outer_parens(match.group(1).strip())
     type_name = _strip_default(match.group(2).strip().rstrip(","))
-    if not name.isidentifier() or not _looks_like_type(type_name, known_types or set()):
+    if not _looks_like_type(type_name, known_types or set()):
         return None
-    return name, type_name
+    return match.group(1), type_name
+
+
+def _parse_supplemental_local(line: str, known_types: set[str]) -> tuple[str, str] | None:
+    target, separator, annotation = line.partition(":")
+    if not separator:
+        return None
+    name = _strip_outer_parens(target.strip())
+    typ = _strip_default(annotation)
+    if name.isidentifier() and _looks_like_type(unicodedata.normalize("NFKC", typ), known_types):
+        return name, typ
+    return None
 
 
 def _strip_default(type_part: str) -> str:

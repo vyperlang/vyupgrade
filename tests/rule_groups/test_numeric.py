@@ -883,20 +883,23 @@ def f(x: decimal, y: decimal, n: uint256) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("declaration", "divisor"),
+    ("function", "declaration", "divisor"),
     [
-        ("(y): decimal = 1.0", "y"),
-        ("y: (decimal) = 1.0", "y"),
-        ("x1: decimal = 1.0", "x\N{FULLWIDTH DIGIT ONE}"),
+        ("f", "(y): decimal = 1.0", "y"),
+        ("f", "y: (decimal) = 1.0", "y"),
+        ("f", "x1: decimal = 1.0", "x\N{FULLWIDTH DIGIT ONE}"),
+        ("f", "y: decima\N{FULLWIDTH LATIN SMALL LETTER L} = 1.0", "y"),
+        ("f", "y: (decima\N{FULLWIDTH LATIN SMALL LETTER L}) = 1.0", "y"),
+        ("f\N{FULLWIDTH DIGIT ONE}", "y: decimal = 1.0", "y"),
     ],
 )
 def test_decimal_local_divisor_in_compound_assert_is_preserved(
-    config, declaration: str, divisor: str
+    config, function: str, declaration: str, divisor: str
 ) -> None:
     assertion = f"assert (x / {divisor} > 0.0) and (n == 1)"
     source = f"""# @version 0.3.10
 @external
-def f(n: uint256) -> bool:
+def {function}(n: uint256) -> bool:
     x: decimal = 2.0
     {declaration}
     {assertion}
@@ -906,6 +909,36 @@ def f(n: uint256) -> bool:
     result = apply_rules(source, config(target_version="0.4.0"))
 
     assert assertion in result.source
+
+
+def test_grouped_index_declaration_does_not_trigger_index_rewrite(config) -> None:
+    source = """# @version 0.3.10
+@external
+def f(i: int256) -> uint256:
+    a: uint256[2] = [10, 20]
+    (j): int256 = i
+    return a[j + 1]
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert "return a[j + 1]" in result.source
+
+
+def test_grouped_declaration_does_not_trigger_storage_division_rewrite(config) -> None:
+    source = """# @version 0.3.10
+rate: decimal
+
+@external
+def f() -> bool:
+    (rate): uint256 = convert(self.rate, uint256)
+    scale: decimal = 2.0
+    return (self.rate / scale > 0.0) and (rate == 1)
+"""
+
+    result = apply_rules(source, config(target_version="0.4.0"))
+
+    assert "return (self.rate / scale > 0.0) and (rate == 1)" in result.source
 
 
 @pytest.mark.parametrize(
