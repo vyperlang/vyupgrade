@@ -1848,6 +1848,9 @@ def _run_compile(
     )
 
 
+_DECIMALS_REFUSED = "decimals are not allowed unless `--enable-decimals` is set"
+
+
 def _run_compile_with_formats(
     command: list[str],
     path: Path,
@@ -1914,6 +1917,22 @@ def _run_compile_with_formats(
         )
     if process.returncode != 0:
         stderr = process.stderr.strip() or process.stdout.strip()
+        if project_compiler and not config.enable_decimals and _DECIMALS_REFUSED in stderr:
+            # Only a compiler with the flag says this, whichever version the project picked.
+            return _run_compile_with_formats(
+                command,
+                path,
+                replace(config, enable_decimals=True),
+                formats,
+                extra_paths,
+                suppress_warnings,
+                allow_unsupported_formats=allow_unsupported_formats,
+                allow_format_retries=allow_format_retries,
+                unavailable_formats=unavailable_formats,
+                optional_formats=optional_formats,
+                project_compiler=project_compiler,
+                environment_path=environment_path,
+            )
         if not allow_format_retries:
             return _failed_compile_result(process, stderr, unavailable_formats)
         unsupported = _unsupported_output_format(stderr, formats)
