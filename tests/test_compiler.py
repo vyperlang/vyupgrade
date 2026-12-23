@@ -1125,6 +1125,57 @@ def test_compile_source_file_requests_ast_with_validation_outputs(monkeypatch, t
     )
 
 
+_DECIMALS_REFUSED = "decimals are not allowed unless `--enable-decimals` is set"
+
+
+@pytest.mark.parametrize("compile_source", [compile_source_file, compile_source_ast])
+@pytest.mark.parametrize(
+    "dependencies",
+    [None, '"vyper==0.4.3"', '"vyper>=0.4.0,<0.5"'],
+    ids=["no project", "pinned compiler", "compiler range"],
+)
+def test_the_source_compile_runs_again_with_decimals_when_the_compiler_refuses_them(
+    compile_source, dependencies: str | None, monkeypatch, tmp_path
+) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("@external\ndef f(x: decimal) -> decimal:\n    return x\n", encoding="utf-8")
+    if dependencies is not None:
+        (tmp_path / "pyproject.toml").write_text(
+            f'[project]\nname = "app"\nversion = "0"\ndependencies = [{dependencies}]\n', encoding="utf-8"
+        )
+    calls: list[list[str]] = []
+
+    def fake_run(command, *_args, **_kwargs):
+        calls.append(command)
+        if "--enable-decimals" in command:
+            return _compiler_process(command, stdout="[]\n{}\n{}\n")
+        return _compiler_process(command, returncode=1, stderr=_DECIMALS_REFUSED)
+
+    monkeypatch.setattr("vyupgrade.compiler._run_compiler_process", fake_run)
+
+    compile_source(contract, Config(paths=(contract,)), None)
+
+    assert "--enable-decimals" not in calls[0]
+    assert "--enable-decimals" in calls[-1]
+
+
+def test_the_source_compile_does_not_retry_another_refusal_with_decimals(monkeypatch, tmp_path) -> None:
+    contract = tmp_path / "contract.vy"
+    contract.write_text("@external\ndef f(x: decimal) -> decimal:\n    return x\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def fake_run(command, *_args, **_kwargs):
+        calls.append(command)
+        return _compiler_process(command, returncode=1, stderr="SyntaxException: nope")
+
+    monkeypatch.setattr("vyupgrade.compiler._run_compiler_process", fake_run)
+
+    result = compile_source_file(contract, Config(paths=(contract,)), None)
+
+    assert result.status == "failed"
+    assert not any("--enable-decimals" in command for command in calls)
+
+
 def test_compile_source_file_does_not_retry_or_transform_final_newline(
     monkeypatch, tmp_path
 ) -> None:
