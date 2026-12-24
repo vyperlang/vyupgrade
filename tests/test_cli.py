@@ -80,6 +80,26 @@ def __init__():
     assert any(fix["rule"] == "VY002" for fix in data["files"][0]["fixes"])
 
 
+@pytest.mark.parametrize("absolute", [True, False])
+def test_check_applies_default_excludes_below_search_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passing_compiler: None, absolute: bool
+) -> None:
+    root = tmp_path / "build" / "contracts"
+    ignored = root / "dist"
+    ignored.mkdir(parents=True)
+    source = "# @version 0.3.10\n@external\ndef __init__():\n    pass\n"
+    contract = root / "Contract.vy"
+    contract.write_text(source, encoding="utf-8")
+    (ignored / "Ignored.vy").write_text(source, encoding="utf-8")
+    report = tmp_path / "report.json"
+    monkeypatch.chdir(root.parent)
+    search_root = root if absolute else Path("contracts")
+
+    assert main([str(search_root), "--check", "--report-json", str(report)]) == 1
+    data = json.loads(report.read_text())
+    assert [file["path"] for file in data["files"]] == [str(contract)]
+
+
 @pytest.mark.parametrize("alias", [False, True])
 def test_report_json_cannot_overwrite_input(
     tmp_path: Path, passing_compiler, capsys, alias: bool

@@ -34,7 +34,7 @@ def discover_files(paths: tuple[Path, ...], *, excluded_roots: tuple[Path, ...] 
         for child in path.rglob("*"):
             if filter_excluded and is_excluded(child):
                 continue
-            if any(part in DEFAULT_EXCLUDES for part in child.parts):
+            if any(part in DEFAULT_EXCLUDES for part in child.relative_to(path).parts):
                 continue
             if child.is_file() and child.suffix in DEFAULT_INCLUDE:
                 files.append(child)
