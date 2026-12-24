@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Require explicit migration paths when passing multiple directories to
+  `--compiler-search-paths`. Set multiple search paths in `[tool.vyupgrade]`
+  when using configured migration paths.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

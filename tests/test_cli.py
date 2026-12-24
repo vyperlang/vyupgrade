@@ -1370,6 +1370,41 @@ report-json = "{report}"
     assert report.exists()
 
 
+@pytest.mark.parametrize(
+    ("args", "expected_code"),
+    [
+        (["--compiler-search-paths", "vendor", "examples"], 4),
+        (["--compiler-search-paths", "vendor", "examples", "--compiler-search-paths", "lib"], 4),
+        (["examples", "--compiler-search-paths", "vendor", "lib"], 0),
+        (["--compiler-search-paths", "vendor", "lib", "--", "examples"], 0),
+    ],
+    ids=["ambiguous", "ambiguous-repeated-option", "paths-first", "paths-after-separator"],
+)
+def test_write_search_paths_require_an_explicit_migration_scope(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    passing_compiler: None,
+    args: list[str],
+    expected_code: int,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text('[tool.vyupgrade]\npaths = ["contracts"]\n')
+    original = "# @version 0.3.10\n@external\ndef __init__():\n    pass\n"
+    configured = tmp_path / "contracts" / "Configured.vy"
+    requested = tmp_path / "examples" / "Example.vy"
+    for contract in (configured, requested):
+        contract.parent.mkdir()
+        contract.write_text(original)
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "lib").mkdir()
+
+    code = main(["--write", *args])
+
+    assert configured.read_text() == original
+    assert (requested.read_text() != original) == (expected_code == 0)
+    assert code == expected_code
+
+
 def test_pyproject_can_strip_version_pragma(
     tmp_path: Path, monkeypatch, passing_compiler
 ) -> None:

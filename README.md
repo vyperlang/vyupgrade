@@ -147,7 +147,11 @@ stderr; environment-manager or adapter diagnostics remain separate.
 - `--enable-decimals` — treat decimals as enabled when reasoning about `0.4.x` rules.
 - `--source-vyper` / `--target-vyper` — pin the exact compiler version for each side.
 - `--source-python` / `--target-python` — pin the Python interpreter for each compiler subprocess.
-- `--compiler-search-paths` — extra import search paths for the compiler.
+- `--compiler-search-paths DIR [DIR ...]` — extra import search paths for the compiler.
+  Put migration paths before this option (`vyupgrade examples --compiler-search-paths vendor lib`)
+  or after `--` (`vyupgrade --compiler-search-paths vendor lib -- examples`).
+  When using configured migration paths, set multiple search paths with
+  `compiler-search-paths = ["vendor", "lib"]` in `[tool.vyupgrade]`.
 - `--compiler-timeout SECONDS` — time budget for each compile, measured after its environment is provisioned (default `120`).
 - `--network-timeout SECONDS` — time budget for provisioning each compiler environment: interpreter selection, downloads, and installs (default `300`). Raise it on slow or cold CI hosts.
 - `--allow-unvalidated-source` — write despite a failed source compile or unavailable source artifacts.
