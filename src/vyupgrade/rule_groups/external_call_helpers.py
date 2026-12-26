@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 from ..analysis import SourceFacts
 from ..source import code_mask, find_matching, span_is_code
@@ -18,7 +19,7 @@ def external_call_matches(
         rf"(?<![\w.])(?P<target>{target_expr})\.(?P<method>[A-Za-z_][A-Za-z0-9_]*)\s*\("
     )
     matches: list[tuple[int, int, str, str, str | None]] = []
-    matches.extend(_interface_cast_call_matches(source, facts.interfaces))
+    matches.extend(interface_cast_call_matches(source, facts.interfaces))
     matches.extend(_internal_call_result_matches(source, facts))
     matches.extend(_parenthesized_target_call_matches(source))
     matches.extend(_parenthesized_external_call_matches(source))
@@ -90,8 +91,8 @@ def _parenthesized_target_call_matches(
     return matches
 
 
-def _interface_cast_call_matches(
-    source: str, interfaces: dict[str, dict[str, str]]
+def interface_cast_call_matches(
+    source: str, interfaces: Iterable[str]
 ) -> list[tuple[int, int, str, str, str]]:
     matches: list[tuple[int, int, str, str, str]] = []
     mask = code_mask(source)

@@ -17,9 +17,12 @@ from ..source import (
     code_mask,
     find_matching,
     line_number,
+    lone_cr_as_lf,
     split_top_level_args,
     span_is_code,
 )
+from .external_call_helpers import interface_cast_call_matches
+from .legacy_call_helpers import argument_code
 
 
 IMPORT_RENAMES = {
@@ -97,10 +100,18 @@ def _legacy_maps_and_interfaces(
 
         current = pattern.sub(mutability_repl, current)
         if legacy_source:
-            current, payable_fixes = _rewrite_value_call_interface_methods_payable(current)
-            fixes.extend(payable_fixes)
-            current, storage_fixes = _rewrite_legacy_interface_storage_vars(current)
+            mask = code_mask(current)
+            interfaces = {
+                match.group(1)
+                for match in re.finditer(
+                    r"^interface[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*:", current, re.MULTILINE
+                )
+                if span_is_code(mask, match.start(), match.end())
+            }
+            current, storage_fixes = _rewrite_legacy_interface_storage_vars(current, interfaces)
             fixes.extend(storage_fixes)
+            current, payable_fixes = _rewrite_value_call_interface_methods_payable(current, interfaces)
+            fixes.extend(payable_fixes)
     return current, fixes, []
 
 
@@ -198,44 +209,60 @@ def _cast_legacy_address_interface_calls(
     return apply_edits(source, edits), fixes
 
 
-def _rewrite_value_call_interface_methods_payable(source: str) -> tuple[str, list[Fix]]:
-    methods = {
-        match.group(1)
-        for match in re.finditer(
-            r"\b[A-Za-z_][A-Za-z0-9_]*\s*\([^()\n]*\)\.([A-Za-z_][A-Za-z0-9_]*)\s*\([^()\n]*\bvalue\s*=",
-            source,
-        )
-    }
+def _rewrite_value_call_interface_methods_payable(
+    source: str, interfaces: set[str]
+) -> tuple[str, list[Fix]]:
+    methods: set[tuple[str, str]] = set()
+    for _, end, _, method, interface in interface_cast_call_matches(source, interfaces):
+        close = find_matching(source, end - 1)
+        if close is None:
+            continue
+        args = split_top_level_args(source[end:close])
+        if args and any(re.match(r"\s*value\s*=(?!=)", argument_code(arg)) for arg in args):
+            methods.add((interface, method))
     if not methods:
         return source, []
+    mask = code_mask(source)
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
+    interface = None
+    # Any other top-level declaration ends the interface block.
     for match in re.finditer(
-        r"^([ \t]*def[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^#\n]*\)[ \t]*(?:->[ \t]*[^:#\n]+)?[ \t]*:[ \t]*)nonpayable([ \t]*(?:#.*)?$)",
-        source,
+        r"^interface[ \t]+(?P<interface>[A-Za-z_][A-Za-z0-9_]*)[ \t]*:|^[^\s#]|"
+        r"^[ \t]+def[ \t]+(?P<method>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^#\n]*\)"
+        r"[ \t]*(?:->[ \t]*[^:#\n]+)?[ \t]*:[ \t]*(?P<mode>nonpayable)[ \t]*(?:#.*)?$",
+        lone_cr_as_lf(source),
         re.MULTILINE,
     ):
-        if match.group(2) not in methods:
+        if not _line_match_starts_outside_string(source, mask, match.start()):
             continue
-        replacement = f"{match.group(1)}payable{match.group(3)}"
+        if match["method"] is None:
+            interface = match["interface"]
+            continue
+        if (interface, match["method"]) not in methods:
+            continue
+        before = source[match.start() : match.end()]
+        replacement = (
+            source[match.start() : match.start("mode")]
+            + "payable"
+            + source[match.end("mode") : match.end()]
+        )
         edits.append(TextEdit(match.start(), match.end(), replacement))
         fixes.append(
             Fix(
                 "VY206",
                 line_number(source, match.start()),
                 "changed value-receiving interface mutability",
-                match.group(0),
+                before,
                 replacement,
             )
         )
     return apply_edits(source, edits), fixes
 
 
-def _rewrite_legacy_interface_storage_vars(source: str) -> tuple[str, list[Fix]]:
-    interfaces = {
-        match.group(1)
-        for match in re.finditer(r"^interface\s+([A-Za-z_][A-Za-z0-9_]*)\s*:", source, re.MULTILINE)
-    }
+def _rewrite_legacy_interface_storage_vars(
+    source: str, interfaces: set[str]
+) -> tuple[str, list[Fix]]:
     if not interfaces:
         return source, []
     fixes: list[Fix] = []
