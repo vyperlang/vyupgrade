@@ -134,6 +134,33 @@ def f(exchange_addr: address, value: uint256):
     assert "extcall Exchange(exchange_addr).ethToTokenTransferInput" in result.source
 
 
+def test_legacy_interface_storage_value_call_rewrites_only_its_method(config) -> None:
+    source = """# @version 0.1.0b16
+contract Exchange():
+    def deposit() -> uint256: modifying
+
+contract Vault():
+    def deposit(): modifying
+
+exchange: Exchange
+
+@public
+def __init__(_exchange: address):
+    self.exchange = Exchange(_exchange)
+
+@public
+@payable
+def buy():
+    self.exchange.deposit(value=msg.value)
+"""
+
+    result = apply_rules(source, config(target_version="0.4.3"))
+
+    assert "def deposit() -> uint256: payable" in result.source
+    assert "def deposit(): nonpayable" in result.source
+    assert "extcall Exchange(self.exchange).deposit(value=msg.value)" in result.source
+
+
 def test_legacy_interface_storage_type_rewrites_to_address_with_casts(config) -> None:
     source = """# @version 0.1.0b4
 contract Factory():

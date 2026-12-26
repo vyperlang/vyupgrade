@@ -8,6 +8,7 @@ from ..rule_helpers import (
     insert_import as _insert_import,
     line_match_starts_outside_string as _line_match_starts_outside_string,
     pre_021_context as _pre_021_context,
+    strip_arg_comments,
 )
 from ..rule_registry import Rule, RuleContext, target_floor
 from ..source import (
@@ -17,6 +18,7 @@ from ..source import (
     code_mask,
     find_matching,
     line_number,
+    lone_cr_as_lf,
     split_top_level_args,
     span_is_code,
 )
@@ -97,10 +99,10 @@ def _legacy_maps_and_interfaces(
 
         current = pattern.sub(mutability_repl, current)
         if legacy_source:
-            current, payable_fixes = _rewrite_value_call_interface_methods_payable(current)
-            fixes.extend(payable_fixes)
             current, storage_fixes = _rewrite_legacy_interface_storage_vars(current)
             fixes.extend(storage_fixes)
+            current, payable_fixes = _rewrite_value_call_interface_methods_payable(current)
+            fixes.extend(payable_fixes)
     return current, fixes, []
 
 
@@ -199,32 +201,53 @@ def _cast_legacy_address_interface_calls(
 
 
 def _rewrite_value_call_interface_methods_payable(source: str) -> tuple[str, list[Fix]]:
-    methods = {
-        match.group(1)
-        for match in re.finditer(
-            r"\b[A-Za-z_][A-Za-z0-9_]*\s*\([^()\n]*\)\.([A-Za-z_][A-Za-z0-9_]*)\s*\([^()\n]*\bvalue\s*=",
-            source,
-        )
-    }
+    mask = code_mask(source)
+    methods: set[tuple[str, str]] = set()
+    for call in re.finditer(
+        r"(?<![\w.])([A-Za-z_][A-Za-z0-9_]*)\s*\([^()\n]*\)\.([A-Za-z_][A-Za-z0-9_]*)\s*\(",
+        source,
+    ):
+        if not span_is_code(mask, call.start(), call.end()):
+            continue
+        close = find_matching(source, call.end() - 1)
+        if close is None:
+            continue
+        args = split_top_level_args(source[call.end() : close])
+        if args and any(re.match(r"\s*value\s*=(?!=)", strip_arg_comments(arg)) for arg in args):
+            methods.add((call.group(1), call.group(2)))
     if not methods:
         return source, []
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
+    interface = None
+    # Any other top-level declaration ends the interface block.
     for match in re.finditer(
-        r"^([ \t]*def[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^#\n]*\)[ \t]*(?:->[ \t]*[^:#\n]+)?[ \t]*:[ \t]*)nonpayable([ \t]*(?:#.*)?$)",
-        source,
+        r"^interface[ \t]+(?P<interface>[A-Za-z_][A-Za-z0-9_]*)[ \t]*:|^[^\s#]|"
+        r"^[ \t]+def[ \t]+(?P<method>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^#\n]*\)"
+        r"[ \t]*(?:->[ \t]*[^:#\n]+)?[ \t]*:[ \t]*(?P<mode>nonpayable)[ \t]*(?:#.*)?$",
+        lone_cr_as_lf(source),
         re.MULTILINE,
     ):
-        if match.group(2) not in methods:
+        if not _line_match_starts_outside_string(source, mask, match.start()):
             continue
-        replacement = f"{match.group(1)}payable{match.group(3)}"
+        if match["method"] is None:
+            interface = match["interface"]
+            continue
+        if (interface, match["method"]) not in methods:
+            continue
+        before = source[match.start() : match.end()]
+        replacement = (
+            source[match.start() : match.start("mode")]
+            + "payable"
+            + source[match.end("mode") : match.end()]
+        )
         edits.append(TextEdit(match.start(), match.end(), replacement))
         fixes.append(
             Fix(
                 "VY206",
                 line_number(source, match.start()),
                 "changed value-receiving interface mutability",
-                match.group(0),
+                before,
                 replacement,
             )
         )
