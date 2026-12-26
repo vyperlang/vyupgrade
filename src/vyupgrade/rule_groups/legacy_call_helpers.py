@@ -8,6 +8,12 @@ from ..rule_helpers import is_attribute_name
 from ..source import TextEdit, apply_edits, code_mask, find_matching, line_number, span_is_code
 
 
+def argument_code(arg: str) -> str:
+    """Keep code offsets while hiding strings, comments and line continuations."""
+    masked = "".join(c if visible else " " for c, visible in zip(arg, code_mask(arg), strict=True))
+    return re.sub(r"\\(?=[\r\n])", " ", masked)
+
+
 def replace_identifier_call(source: str, old: str, new: str, rule: str) -> tuple[str, list[Fix]]:
     fixes: list[Fix] = []
     edits: list[TextEdit] = []

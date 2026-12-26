@@ -3,17 +3,16 @@ from __future__ import annotations
 import re
 
 from ..models import Diagnostic, Fix
-from .legacy_call_helpers import iter_calls
 from ..rule_helpers import operator_operand
 from ..rule_registry import Rule, RuleContext, crossing, target_floor
 from ..source import (
     TextEdit,
     apply_edits,
-    code_mask,
     line_number,
     split_top_level_arg_spans,
     split_top_level_args,
 )
+from .legacy_call_helpers import argument_code, iter_calls
 
 
 def _legacy_builtin_calls(
@@ -67,12 +66,6 @@ def _legacy_builtin_calls(
     return current, fixes, diagnostics
 
 
-def _argument_code(arg: str) -> str:
-    """Keep code offsets while hiding strings, comments and line continuations."""
-    masked = "".join(c if visible else " " for c, visible in zip(arg, code_mask(arg), strict=True))
-    return masked.replace("\\\n", "  ")
-
-
 def _replace_call_keyword(
     source: str,
     call_name: str,
@@ -84,7 +77,7 @@ def _replace_call_keyword(
     edits: list[TextEdit] = []
     for match, _open_index, _close, args in iter_calls(source, call_name):
         for start, _end, arg in split_top_level_arg_spans(args) or ():
-            keyword = re.match(rf"\s*({before})\s*=(?!=)", _argument_code(arg))
+            keyword = re.match(rf"\s*({before})\s*=(?!=)", argument_code(arg))
             if keyword is None:
                 continue
             offset = match.end() + start + keyword.start(1)
@@ -319,7 +312,7 @@ def _rewrite_method_id_bytes32(source: str) -> tuple[str, list[Fix]]:
     fixes: list[Fix] = []
     for match, _open, close, args in iter_calls(source, "method_id"):
         for start, _end, arg in split_top_level_arg_spans(args) or ():
-            keyword = re.fullmatch(r"\s*output_type\s*=\s*(bytes32)\s*", _argument_code(arg))
+            keyword = re.fullmatch(r"\s*output_type\s*=\s*(bytes32)\s*", argument_code(arg))
             if keyword is None:
                 continue
             type_start = match.end() + start + keyword.start(1)
