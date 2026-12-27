@@ -38,6 +38,7 @@ from .models import (
     DEFAULT_NETWORK_TIMEOUT_SECONDS,
     CompilerAuthority,
     CompilerDeclaration,
+    CompilerError,
     CompilerOutput,
     CompletionStatus,
     Config,
@@ -163,6 +164,7 @@ class _CompilerProcess:
     compiler_started: bool = False
     failure_origin: FailureOrigin | None = None
     error_type: str | None = None
+    errors: tuple[CompilerError, ...] = ()
     error: str | None = None
     compiler_identity: ResolvedCompiler | None = None
     compiler_authority: CompilerAuthority = "default"
@@ -2025,7 +2027,9 @@ def _failed_compile_result(
     unavailable_formats: tuple[str, ...] = (),
 ) -> CompileResult:
     compiler_output = (
-        CompilerOutput(process.stdout, process.stderr) if process.compiler_started else None
+        CompilerOutput(process.stdout, process.stderr, process.errors)
+        if process.compiler_started
+        else None
     )
     return CompileResult(
         "failed",
@@ -2553,6 +2557,7 @@ def _compiler_process_from_payload(
         compiler_started=payload.get("compiler_started") is True,
         failure_origin=origin,
         error_type=_payload_string(payload, "error_type"),
+        errors=tuple(CompilerError(**error) for error in payload.get("errors") or ()),
         error=_payload_string(payload, "error"),
         compiler_identity=_payload_compiler_identity(payload),
         compiler_authority=compiler_authority,

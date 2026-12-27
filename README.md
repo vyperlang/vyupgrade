@@ -117,8 +117,11 @@ drift.
 
 Source-validation evidence records the declared spec, actual resolved compiler,
 dependency context, whether the compiler started, a typed failure origin, and
-the compiler process output. `compiler_output` contains only compiler stdout and
-stderr; environment-manager or adapter diagnostics remain separate.
+the compiler process output. `compiler_output` contains only compiler `stdout`,
+`stderr` and `errors`; environment-manager or adapter diagnostics remain separate.
+`errors` lists the `type` and `message` of each exception a managed compiler raised,
+also where the compiler joins several into the text of one. It is empty for an
+explicit compiler executable and for `0.1.0b*` compilers.
 
 ## Options
 

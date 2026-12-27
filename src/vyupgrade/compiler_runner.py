@@ -130,6 +130,7 @@ def main() -> None:
             "compiler_started": True,
             "failure_origin": process["failure_origin"],
             "error_type": process.get("error_type"),
+            "errors": process.get("errors"),
             "completion_status": process["completion_status"],
             "returncode": process["returncode"],
             "stdout": process["stdout"],
@@ -288,9 +289,14 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
     ) as stderr:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             error_type = None
+            errors: list[dict[str, str]] = []
+            list_type = None
             try:
                 vyper_compile = importlib.import_module("vyper.cli.vyper_compile")
-                vyper_exception_type = importlib.import_module("vyper.exceptions").VyperException
+                vyper_exceptions = importlib.import_module("vyper.exceptions")
+                vyper_exception_type = vyper_exceptions.VyperException
+                # Vyper 0.1 betas have no `ExceptionList`: they stop at their first error.
+                list_type = getattr(vyper_exceptions, "ExceptionList", None)
                 with _capture_compiler_data(captured):
                     vyper_compile._parse_args(command[1:])
                 returncode = 0
@@ -304,6 +310,11 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
                     error_type = type(exc).__name__
                 else:
                     origin = "compiler-internal"
+                if list_type is not None:
+                    errors = [
+                        {"type": type(error).__name__, "message": str(error)}
+                        for error in _raised_errors(exc, list_type)
+                    ]
                 traceback.print_exception(type(exc), exc, exc.__traceback__, file=stderr)
                 returncode = 1
         stdout.seek(0)
@@ -312,10 +323,21 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
             "returncode": returncode,
             "failure_origin": origin,
             "error_type": error_type,
+            "errors": errors,
             "completion_status": "completed",
             "stdout": stdout.read(),
             "stderr": stderr.read(),
         }
+
+
+def _raised_errors(exc: BaseException, list_type: type) -> list[BaseException]:
+    """The errors behind one exception, which can join a whole `ExceptionList` into its text."""
+    frames = [frame for frame, _ in traceback.walk_tb(exc.__traceback__)]
+    listed = frames[-1].f_locals.get("self") if frames else None
+    # A list of one raises its only error as it is.
+    if not isinstance(listed, list_type) or any(error is exc for error in listed):
+        return [exc]
+    return [raised for error in listed for raised in _raised_errors(error, list_type)]
 
 
 def _collect_source_evidence(data, evidence_format):

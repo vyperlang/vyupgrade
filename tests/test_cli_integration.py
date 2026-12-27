@@ -63,6 +63,73 @@ def test_real_legacy_source_error_uses_original_project_path(
     }]
 
 
+@pytest.mark.parametrize(
+    ("version", "source", "kinds"),
+    [
+        ("0.2.15", "{first}    return True\n{second}    missing()\n", ["InvalidType", "UndeclaredDefinition"]),
+        ("0.3.10", "{first}    return True\n{second}    missing()\n", ["InvalidType", "UndeclaredDefinition"]),
+        *(
+            (
+                version,
+                '{first}    return convert("""x\n\nTypeMismatch: quoted""", uint256) / 2\n{second}    missing()\n',
+                ["InvalidOperation", "UndeclaredDefinition"],
+            )
+            for version in ("0.4.0", "0.4.3")
+        ),
+        ("0.4.3", "import lib\nuses: lib\n{first}    return 1\n", ["BorrowException"]),
+        ("0.3.10", "import missing as missing\n{first}    return 1\n", ["FileNotFoundError"]),
+        ("0.4.3", "{first}    return 1\x00\n", ["ParserException"]),
+    ],
+)
+def test_real_compiler_errors_are_reported_one_by_one(
+    tmp_path: Path, version: str, source: str, kinds: list[str]
+) -> None:
+    contract = tmp_path / "broken.vy"
+    contract.write_text(
+        f"# @version {version}\n"
+        + source.format(
+            first="@external\ndef first() -> uint256:\n", second="@external\ndef second():\n"
+        )
+    )
+    (tmp_path / "lib.vy").write_text(f"# @version {version}\ncount: uint256\n")
+    report = tmp_path / "report.json"
+
+    assert main(
+        [str(contract), "--compiler-search-paths", str(tmp_path), "--report-json", str(report)]
+    ) == 2
+
+    file = json.loads(report.read_text())["files"][0]
+    output = file["validation"]["source_attestation"]["compiler_output"]
+    assert [error["type"] for error in output["errors"]] == kinds
+    assert all(error["message"] in output["stderr"] for error in output["errors"])
+
+
+@pytest.mark.parametrize(
+    ("version", "origin", "error_type"),
+    [("0.1.0b16", "compiler-internal", None), ("0.1.0b17", "compiler", "TypeMismatch")],
+)
+def test_real_project_beta_compiler_lists_no_errors(
+    tmp_path: Path, version: str, origin: str, error_type: str | None
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        f"""[project]
+name = "beta"
+version = "0.1.0"
+requires-python = ">=3.8,<3.9"
+dependencies = ["vyper=={version}", "setuptools<82"]
+"""
+    )
+    contract = tmp_path / "broken.vy"
+    contract.write_text("@public\ndef first() -> uint256:\n    return True\n")
+
+    result = compile_source_file(contract, Config(paths=(contract,)), None)
+
+    assert result.resolved_compiler == version
+    assert (result.failure_origin, result.error_type) == (origin, error_type)
+    assert result.compiler_output is not None
+    assert result.compiler_output.errors == ()
+
+
 def test_real_staged_errors_name_dependency_with_same_basename(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
