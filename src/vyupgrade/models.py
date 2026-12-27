@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -127,12 +127,19 @@ class ValidationDecision:
 
 
 @dataclass(frozen=True)
+class CompilerError:
+    type: str
+    message: str
+
+
+@dataclass(frozen=True)
 class CompilerOutput:
     stdout: str
     stderr: str
+    errors: tuple[CompilerError, ...] = ()
 
-    def to_json_obj(self) -> dict[str, str]:
-        return {"stdout": self.stdout, "stderr": self.stderr}
+    def to_json_obj(self) -> dict[str, object]:
+        return asdict(self)
 
 
 @dataclass(frozen=True)
