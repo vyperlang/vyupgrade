@@ -104,6 +104,32 @@ def test_real_compiler_errors_are_reported_one_by_one(
     assert all(error["message"] in output["stderr"] for error in output["errors"])
 
 
+@pytest.mark.parametrize(
+    ("version", "origin", "error_type"),
+    [("0.1.0b16", "compiler-internal", None), ("0.1.0b17", "compiler", "TypeMismatch")],
+)
+def test_real_project_beta_compiler_lists_no_errors(
+    tmp_path: Path, version: str, origin: str, error_type: str | None
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        f"""[project]
+name = "beta"
+version = "0.1.0"
+requires-python = ">=3.8,<3.9"
+dependencies = ["vyper=={version}", "setuptools<82"]
+"""
+    )
+    contract = tmp_path / "broken.vy"
+    contract.write_text("@public\ndef first() -> uint256:\n    return True\n")
+
+    result = compile_source_file(contract, Config(paths=(contract,)), None)
+
+    assert result.resolved_compiler == version
+    assert (result.failure_origin, result.error_type) == (origin, error_type)
+    assert result.compiler_output is not None
+    assert result.compiler_output.errors == ()
+
+
 def test_real_staged_errors_name_dependency_with_same_basename(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2723,7 +2749,7 @@ def _write_managed_vyper_environment(
     bin_dir.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "exceptions.py").write_text(
-        "class VyperException(Exception):\n    pass\n\n\nclass ExceptionList(list):\n    pass\n",
+        "class VyperException(Exception):\n    pass\n",
         encoding="utf-8",
     )
     (cli / "__init__.py").write_text("", encoding="utf-8")
