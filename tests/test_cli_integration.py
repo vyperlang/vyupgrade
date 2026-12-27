@@ -77,6 +77,8 @@ def test_real_legacy_source_error_uses_original_project_path(
             for version in ("0.4.0", "0.4.3")
         ),
         ("0.4.3", "import lib\nuses: lib\n{first}    return 1\n", ["BorrowException"]),
+        ("0.3.10", "import missing as missing\n{first}    return 1\n", ["FileNotFoundError"]),
+        ("0.4.3", "{first}    return 1\x00\n", ["ParserException"]),
     ],
 )
 def test_real_compiler_errors_are_reported_one_by_one(
@@ -2721,7 +2723,7 @@ def _write_managed_vyper_environment(
     bin_dir.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "exceptions.py").write_text(
-        "class VyperException(Exception):\n    pass\n",
+        "class VyperException(Exception):\n    pass\n\n\nclass ExceptionList(list):\n    pass\n",
         encoding="utf-8",
     )
     (cli / "__init__.py").write_text("", encoding="utf-8")

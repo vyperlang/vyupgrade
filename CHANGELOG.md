@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- JSON reports list each error a managed compiler raised in `compiler_output.errors`,
-  with its exception type and message.
+- JSON reports list each error a managed compiler from Vyper 0.2 on raised in
+  `compiler_output.errors`, with its exception type and message.
 
 ## 0.11.0 - 2026-11-18
 
