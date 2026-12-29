@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import keyword
 import re
 import tokenize
 from collections.abc import Iterator
@@ -355,6 +356,7 @@ def _legacy_public_fixed_array_getters(
         return source, [], []
 
     used = code_identifiers(source)
+    index_name = _legacy_public_getter_name("i", used)
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     getters: list[str] = []
@@ -363,7 +365,7 @@ def _legacy_public_fixed_array_getters(
         name = declaration.group("name")
         if re.search(rf"^[ \t]*def[ \t]+{re.escape(name)}[ \t]*\(", source, re.MULTILINE):
             continue
-        backing_name = _legacy_public_getter_backing_name(name, used)
+        backing_name = _legacy_public_getter_name(f"__{name}", used)
         used.add(backing_name)
         value_type = declaration.group("type").strip()
         bound = declaration.group("bound").strip()
@@ -386,27 +388,29 @@ def _legacy_public_fixed_array_getters(
             "\n"
             "@view\n"
             "@external\n"
-            f"def {name}(i: int128) -> {value_type}:\n"
-            f"    return self.{backing_name}[convert(i, uint256)]\n"
+            f"def {name}({index_name}: int128) -> {value_type}:\n"
+            f"    return self.{backing_name}[convert({index_name}, uint256)]\n"
         )
 
     if not renames:
         return source, [], []
 
-    for name, backing_name in renames.items():
-        for match in re.finditer(rf"\bself\.{re.escape(name)}\b", source):
-            if not span_is_code(mask, match.start(), match.end()):
-                continue
-            edits.append(TextEdit(match.start(), match.end(), f"self.{backing_name}"))
-            fixes.append(
-                Fix(
-                    "VY223",
-                    line_number(source, match.start()),
-                    "renamed legacy public fixed array storage reference",
-                    f"self.{name}",
-                    f"self.{backing_name}",
-                )
+    for attribute in _self_attributes(source):
+        if attribute.string not in renames:
+            continue
+        backing_name = renames[attribute.string]
+        line, column = attribute.start
+        start = rule_context.line_offsets[line - 1] + column
+        edits.append(TextEdit(start, start + len(attribute.string), backing_name))
+        fixes.append(
+            Fix(
+                "VY223",
+                line,
+                "renamed legacy public fixed array storage reference",
+                attribute.string,
+                backing_name,
             )
+        )
 
     insert_at = len(source)
     prefix = "" if source.endswith("\n") else "\n"
@@ -443,14 +447,36 @@ def _legacy_public_fixed_array_declarations(source: str, mask: list[bool]):
         yield match
 
 
-def _legacy_public_getter_backing_name(name: str, used: set[str]) -> str:
-    candidate = f"__{name}"
-    if candidate not in used:
-        return candidate
+def _self_attributes(source: str) -> Iterator[tokenize.TokenInfo]:
+    for tokens in logical_statement_tokens(source):
+        for i, token in enumerate(tokens):
+            if token.string != "self":
+                continue
+            left, right = i - 1, i + 1
+            while (
+                left >= 0 and right < len(tokens)
+                and tokens[left].string == "(" and tokens[right].string == ")"
+            ):
+                left -= 1
+                right += 1
+            if right + 1 >= len(tokens) or tokens[right].string != ".":
+                continue
+            if left >= 0:
+                before = tokens[left]
+                if before.string in {".", ")", "]"}:
+                    continue
+                if before.type == tokenize.NAME and not keyword.iskeyword(before.string):
+                    continue
+            yield tokens[right + 1]
+
+
+def _legacy_public_getter_name(name: str, used: set[str]) -> str:
+    if name not in used:
+        return name
     index = 2
-    while f"__{name}_{index}" in used:
+    while f"{name}_{index}" in used:
         index += 1
-    return f"__{name}_{index}"
+    return f"{name}_{index}"
 
 
 def _legacy_dynamic_types(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:

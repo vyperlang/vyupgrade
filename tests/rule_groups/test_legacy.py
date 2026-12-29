@@ -544,6 +544,24 @@ def test_keep_native_public_getter(
     assert not any(fix.rule == "VY223" for fix in result.fixes)
 
 
+def test_legacy_array_renames_only_direct_storage_accesses(config) -> None:
+    source = """# @version 0.1.0b17
+coins: public(address[2])  # supported coins
+
+@public
+def update(a: address):
+    self . coins[0] = (self).coins[1]  # self.coins
+    self.coins[1] = (self  # keep
+                     .coins[0])
+    assert record.coins[0] == lookup(self).coins[1], "self.coins"
+"""
+    result = apply_rules(source, config(select=frozenset({"VY223"})))
+
+    assert "self . __coins[0] = (self).__coins[1]  # self.coins" in result.source
+    assert "self.__coins[1] = (self  # keep\n                     .__coins[0])" in result.source
+    assert 'record.coins[0] == lookup(self).coins[1], "self.coins"' in result.source
+
+
 def test_resolved_compiler_takes_precedence_over_legacy_floor(config) -> None:
     source = "items: public(address[2])\n"
     settings = config(source_version=">=0.1.0b17,<0.3.0", target_version="0.4.3")
