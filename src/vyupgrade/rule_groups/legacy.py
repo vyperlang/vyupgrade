@@ -362,13 +362,14 @@ def _legacy_public_fixed_array_getters(
         if token.type == tokenize.NAME
     }
     index_name = _legacy_public_getter_name("i", used)
+    functions = set(rule_context.facts.function_names.values())
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     getters: list[str] = []
     renames: dict[str, str] = {}
     for declaration in declarations:
         name = declaration.group("name")
-        if re.search(rf"^[ \t]*def[ \t]+{re.escape(name)}[ \t]*\(", source, re.MULTILINE):
+        if name in functions:
             continue
         backing_name = _legacy_public_getter_name(f"__{name}", used)
         used.add(backing_name)
@@ -439,7 +440,7 @@ def _legacy_public_fixed_array_declarations(source: str, mask: list[bool]):
         r"^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*"
         r"public[ \t]*\([ \t]*(?P<type>[^()\n\[\]]+)[ \t]*"
         r"\[[ \t]*(?P<bound>[^\]\n]+)[ \t]*\][ \t]*\)"
-        r"(?P<comment>[ \t]*(?:#.*)?)$",
+        r"(?P<comment>[ \t]*(?:#[^\r\n]*)?)(?=\r?$)",
         re.MULTILINE,
     )
     for match in pattern.finditer(lone_cr_as_lf(source)):

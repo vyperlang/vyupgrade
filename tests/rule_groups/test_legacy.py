@@ -496,9 +496,12 @@ def g() -> String[2]:
     assert [d.rule for d in result.diagnostics] == ["VYD024", "VYD024"]
 
 
-@pytest.mark.parametrize("eol", ["\n", "\r"])
+@pytest.mark.parametrize("eol", ["\n", "\r", "\r\n"])
 def test_legacy_public_fixed_array_getter_preserves_int128_selector(config, eol: str) -> None:
     source = """# @version 0.1.0b17
+contract Registry:
+    def coins(j: int128) -> address: constant
+
 coins: public(address[2])  # supported coins
 balances: public(uint256[N_COINS])
 N_COINS: constant(uint256) = 2
@@ -514,6 +517,7 @@ def first() -> address:
     )
 
     assert "__coins: address[2]  # supported coins" in result.source
+    assert "def coins(j: int128) -> address:" in result.source
     assert "__balances: uint256[N_COINS]" in result.source
     assert "coins: public(address[2])" not in result.source
     assert "balances: public(uint256[N_COINS])" not in result.source
