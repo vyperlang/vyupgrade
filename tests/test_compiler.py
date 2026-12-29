@@ -1462,7 +1462,7 @@ def test_resolve_import_closure_tracks_each_dependency_consumer(tmp_path: Path) 
     }
 
 
-def test_initialized_sources_name_originals_and_withhold_a_shared_staged_file(tmp_path: Path) -> None:
+def test_initialized_sources_name_only_originals_of_distinct_staged_files(tmp_path: Path) -> None:
     staging = tmp_path / "staging"
     staging.mkdir()
     for name in ("main.vy", "shared.vy"):
@@ -1481,7 +1481,7 @@ def test_initialized_sources_name_originals_and_withhold_a_shared_staged_file(tm
 
     initialized = _with_original_initialized_sources(result, paths).initialized_sources
 
-    assert initialized == frozenset({(tmp_path / "main.vy").resolve(), outside})
+    assert initialized == frozenset({(tmp_path / "main.vy").resolve()})
     assert _with_original_initialized_sources(CompileResult("passed"), paths).initialized_sources is None
 
 
@@ -1498,23 +1498,6 @@ def test_worker_result_reads_initialized_sources_without_rewrite_evidence() -> N
     result = _completed_worker_result(output, None)
 
     assert result == {**required, "initialized_sources": ["/p/main.vy", "/p/token.vy"]}
-
-
-def test_resolve_import_closure_tracks_consumers_of_imported_roots(tmp_path: Path) -> None:
-    project = tmp_path / "project"
-    main_contract = project / "main.vy"
-    module = project / "module.vy"
-    project.mkdir()
-    sources = {
-        main_contract: "#pragma version 0.4.3\nfrom . import module\n",
-        module: "#pragma version 0.4.3\n",
-    }
-    for path, source in sources.items():
-        path.write_text(source, encoding="utf-8")
-
-    closure = resolve_import_closure(sources, (project,))
-
-    assert closure.consumers == {module.resolve(): (main_contract.resolve(),)}
 
 
 @pytest.mark.parametrize(

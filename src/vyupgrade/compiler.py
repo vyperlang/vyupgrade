@@ -709,9 +709,8 @@ def resolve_import_closure(
     dependencies = set(members) - resolved_sources.keys()
     consumers: dict[Path, list[Path]] = {path: [] for path in sorted(dependencies)}
     for root in sorted(resolved_sources):
-        # Roots imported by other roots get consumers too: a library module is validated through them.
-        for path in _reachable_imports((root,), imports_by_source) - {root}:
-            consumers.setdefault(path, []).append(root)
+        for path in _reachable_imports((root,), imports_by_source) & dependencies:
+            consumers[path].append(root)
     return ImportClosure(
         roots=tuple(sorted(resolved_sources)),
         dependencies=tuple(sorted(dependencies)),
@@ -1339,8 +1338,9 @@ def _with_original_initialized_sources(
 ) -> CompileResult:
     """Translate initialized modules' staged paths back to their original files.
 
-    A file outside the staging keeps its own path. A staged file that two same-content originals
-    share names neither, as the compiler can't distinguish the originals.
+    Only a staged file proves which source was compiled, so a file loaded from outside the staging
+    is dropped. A staged file that two same-content originals share names neither, as the compiler
+    can't distinguish the originals.
     """
     if result.initialized_sources is None:
         return result
@@ -1351,7 +1351,7 @@ def _with_original_initialized_sources(
     initialized = frozenset(
         original
         for path in result.initialized_sources
-        if (original := originals.get(path, path)) is not None
+        if (original := originals.get(path)) is not None
     )
     return replace(result, initialized_sources=initialized)
 

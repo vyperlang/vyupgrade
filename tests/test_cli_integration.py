@@ -1476,6 +1476,54 @@ def answer() -> uint256:
     assert code == 0
 
 
+@pytest.mark.parametrize("statement", ["from . import café as token", "from . import \uff54\uff4f\uff4b\uff45\uff4e"])
+def test_real_project_library_module_consumer_can_use_a_non_ascii_import(
+    tmp_path: Path, statement: str
+) -> None:
+    root, ownable, token = _write_library_module_project(tmp_path / "project")
+    root.write_text(root.read_text().replace("from . import token", statement), encoding="utf-8")
+    if "café" in statement:
+        token = token.rename(token.with_name("café.vy"))
+    report = tmp_path / "report.json"
+
+    code = main(
+        [str(root), str(ownable), str(token), "--target-version", "0.4.3", "--report-json", str(report)]
+    )
+
+    validation = _project_files(report)[token]["validation"]
+    assert validation["consumer_roots"] == [str(root)]
+    assert validation["decision"]["status"] == "passed"
+    assert code == 0
+
+
+def test_real_project_library_module_loaded_outside_the_staged_tree_stays_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, ownable, token = _write_library_module_project(tmp_path / "project")
+    for path in (root, ownable, token):
+        source = path.read_text().replace("version 0.4.1", "version ^0.4.1")
+        path.write_text(source.replace("from . import", "import"))
+    # The staged tree holds only the link's target, so Vyper finds `token` in the working directory.
+    library = token.rename(token.with_name("token_impl.vy"))
+    token.symlink_to(library.name)
+    original = library.read_text()
+    monkeypatch.chdir(root.parent)
+    report = tmp_path / "report.json"
+
+    code = main(
+        [
+            str(root), str(ownable), str(library), "--target-version", "0.4.3", "--write",
+            "--report-json", str(report),
+        ]
+    )
+
+    validation = _project_files(report)[library]["validation"]
+    assert validation["consumer_roots"] == []
+    assert validation["decision"]["status"] == "blocked"
+    assert library.read_text() == original
+    assert code == 3
+
+
 def test_real_project_library_module_interfaces_split_in_its_consumer_scope(tmp_path: Path) -> None:
     project = tmp_path / "project"
     _write_library_module_project(

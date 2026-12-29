@@ -183,7 +183,7 @@ def prepare_migrations(
         source_version = attempt.rule_version if attempt is not None else request.source_version
         compilations.append((request, attempt, source_version, source_compile))
     if snapshot is not None:
-        compilations = _validate_library_modules_through_consumers(compilations, snapshot, config)
+        compilations = _validate_library_modules_through_consumers(compilations, config)
     wildcard_plans = {}
     if snapshot is not None and any(
         _rule_enabled(code, None, config) for code in ("VY125", "VYD022", "VYD023")
@@ -328,7 +328,7 @@ def _is_uninitialized_uses_failure(result: CompileResult) -> bool:
 
 
 def _validate_library_modules_through_consumers(
-    compilations: list[_Compilation], snapshot: ImportClosure, config: Config
+    compilations: list[_Compilation], config: Config
 ) -> list[_Compilation]:
     """Validate a project module that only a consumer root can initialize through those roots.
 
@@ -362,9 +362,7 @@ def _validate_library_modules_through_consumers(
             validated.append(compilation)
             continue
         consumers = tuple(
-            root
-            for root in snapshot.consumers.get(module, ())
-            if module in initialized_by_root.get(root, ())
+            root for root, initialized in initialized_by_root.items() if module in initialized
         )
         if consumers:
             ast_config = replace(config, source_version=attempt.rule_version, source_ast=None)
