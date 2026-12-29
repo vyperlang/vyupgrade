@@ -34,6 +34,7 @@ from ..source import (
     find_matching,
     line_number,
     logical_statement_tokens,
+    lone_cr_as_lf,
     split_top_level_args,
     span_is_code,
 )
@@ -123,7 +124,7 @@ def _legacy_type_units(rule_context: RuleContext) -> tuple[str, list[Fix], list[
                 after,
             )
         )
-    for edit in _legacy_timestamp_type_edits(source, mask):
+    for edit in _legacy_timestamp_type_edits(rule_context):
         edits.append(edit)
         fixes.append(
             Fix(
@@ -218,50 +219,74 @@ def _ascii_string_literals(rule_context: RuleContext) -> tuple[str, list[Fix], l
     return apply_edits(source, edits), fixes, diagnostics
 
 
-def _legacy_timestamp_type_edits(source: str, mask: list[bool]) -> list[TextEdit]:
+def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
+    source = context.source
+    if "timestamp" not in source:
+        return []
+
+    floor = context.migration.source_floor
+    subscript_maps = floor is not None and floor < VyperVersion("0.1.0b6")
     edits: list[TextEdit] = []
-    offset = 0
-    for raw_line in source.splitlines(keepends=True):
-        line = raw_line.rstrip("\n")
-        code = line.split("#", 1)[0]
-        if "timestamp" not in code:
-            offset += len(raw_line)
+    size = len("timestamp")
+    for tokens in logical_statement_tokens(source):
+        if not any(token.string == "timestamp" for token in tokens):
             continue
-        spans: list[tuple[int, int]] = []
-        if re.match(r"\s*def\b", code):
-            spans.append((0, len(code)))
-        else:
-            colon = code.find(":")
-            if colon != -1:
-                assignment = code.find("=", colon + 1)
-                end = assignment if assignment != -1 else len(code)
-                spans.append((colon + 1, end))
-        for start, end in spans:
-            for match in re.finditer(r"\btimestamp\b", code[start:end]):
-                if re.match(r"\s*def\b", code) and not _timestamp_in_def_type_position(
-                    code, start + match.start(), start + match.end()
+        first_line, first_column = tokens[0].start
+        last_line, last_column = tokens[-1].end
+        start = context.line_offsets[first_line - 1] + first_column
+        end = context.line_offsets[last_line - 1] + last_column
+        statement = lone_cr_as_lf(source[start:end])
+        try:
+            tree = ast.parse(statement + " pass" if tokens[-1].string == ":" else statement)
+        except SyntaxError:
+            continue
+        lines = statement.split("\n")
+        for node in ast.walk(tree):
+            match node:
+                case (
+                    ast.AnnAssign(annotation=annotation)
+                    | ast.arg(annotation=annotation)
+                    | ast.FunctionDef(returns=annotation)
                 ):
+                    pass
+                case _:
                     continue
-                absolute_start = offset + start + match.start()
-                absolute_end = offset + start + match.end()
-                if absolute_start > 0 and source[absolute_start - 1] == ".":
-                    continue
-                if span_is_code(mask, absolute_start, absolute_end):
-                    edits.append(TextEdit(absolute_start, absolute_end, "uint256"))
-        offset += len(raw_line)
+            for name in _timestamp_type_names(annotation, subscript_maps=subscript_maps):
+                prefix = lines[name.lineno - 1].encode()[:name.col_offset].decode()
+                offset = context.line_offsets[first_line + name.lineno - 2] + len(prefix)
+                if name.lineno == 1:
+                    offset += first_column
+                if source[offset:offset + size] == "timestamp":
+                    edits.append(TextEdit(offset, offset + size, "uint256"))
     return edits
 
 
-def _timestamp_in_def_type_position(code: str, start: int, end: int) -> bool:
-    prev_index = start - 1
-    while prev_index >= 0 and code[prev_index].isspace():
-        prev_index -= 1
-    if prev_index >= 0 and code[prev_index] in {":", ">"}:
-        return True
-    next_index = end
-    while next_index < len(code) and code[next_index].isspace():
-        next_index += 1
-    return not (next_index < len(code) and code[next_index] == ":")
+def _timestamp_type_names(
+    annotation: ast.expr | None, *, subscript_maps: bool
+) -> Iterator[ast.Name]:
+    match annotation:
+        case ast.Name(id="timestamp") as name:
+            yield name
+            return
+        case ast.Subscript(value=ast.Name(id="HashMap"), slice=ast.Tuple(elts=types)):
+            pass
+        case ast.Subscript(value=ast.Name(id="DynArray"), slice=ast.Tuple(elts=[element, _])):
+            types = [element]
+        case ast.Subscript(value=element, slice=ast.Name(id="timestamp") as key) if subscript_maps:
+            types = [element, key]
+        case ast.Subscript(value=element):
+            types = [element]
+        case ast.Call(
+            func=ast.Name(id="public" | "constant" | "immutable" | "transient" | "indexed" | "event" | "map"),
+            args=types,
+        ):
+            pass
+        case ast.Tuple(elts=types) | ast.Dict(values=types):
+            pass
+        case _:
+            return
+    for child in types:
+        yield from _timestamp_type_names(child, subscript_maps=subscript_maps)
 
 
 def _legacy_events(

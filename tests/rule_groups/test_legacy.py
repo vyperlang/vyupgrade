@@ -112,6 +112,34 @@ def expires_at(ts: timestamp) -> timestamp:
     assert "uint256: uint256" not in result.source
 
 
+def test_timestamp_struct_field_value_survives_migration(config) -> None:
+    source = """# @version 0.3.10
+struct Point:
+    ts: uint256
+
+@internal
+def make(timestamp: uint256) -> Point:
+    return Point({ts: timestamp})
+"""
+
+    result = apply_rules(source, config(target_version="0.4.3"))
+
+    assert "return Point(ts=timestamp)" in result.source
+
+
+@pytest.mark.parametrize("function", [
+    "def echo(values: DynArray[uint256, timestamp], n: uint256 = timestamp) "
+    "-> DynArray[uint256, timestamp]:\n    return values\n",
+    "def prefix(data: Bytes[32]) -> Bytes[32]:\n    return data[0:timestamp]\n",
+])
+def test_vy202_preserves_timestamp_expressions(config, function: str) -> None:
+    source = "# @version 0.3.10\ntimestamp: constant(uint256) = 2\n\n@external\n" + function
+
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY202"})))
+
+    assert result.source == source
+
+
 def test_event_logs_rewrite_multiline_arguments_with_comments(config) -> None:
     source = """# @version 0.3.10
 event StrategyReported:
@@ -560,7 +588,9 @@ Transfer: event({_from: indexed(address), _to: indexed(address), _value: uint256
 
 
 def test_legacy_timestamp_type_rewrites_in_type_positions(config) -> None:
-    source = """event CommitNewAdmin:
+    source = """LegacyEvent: event({deadline: indexed(timestamp)})
+
+event CommitNewAdmin:
     deadline: indexed(timestamp)
 
 event Start:
@@ -573,7 +603,9 @@ period_timestamp: public(HashMap[int128, timestamp])
 last_epoch_time: public(timestamp)
 
 @external
-def f() -> timestamp:
+def f(
+    values: timestamp[2],
+) -> timestamp:
     log Start(timestamp=block.timestamp)
     self.point_history[0] = Point({ts: block.timestamp})
     return block.timestamp
@@ -581,6 +613,7 @@ def f() -> timestamp:
 
     result = apply_rules(source, config(target_version="0.2.1"))
 
+    assert "event LegacyEvent:\n    deadline: indexed(uint256)" in result.source
     assert "deadline: indexed(uint256)" in result.source
     assert "timestamp: uint256" in result.source
     assert "log Start(timestamp=block.timestamp)" in result.source
@@ -588,7 +621,7 @@ def f() -> timestamp:
     assert "initial_time: uint256" in result.source
     assert "period_timestamp: public(HashMap[int128, uint256])" in result.source
     assert "last_epoch_time: public(uint256)" in result.source
-    assert "def f() -> uint256:" in result.source
+    assert "def f(\n    values: uint256[2],\n) -> uint256:" in result.source
     assert "return block.timestamp" in result.source
 
 
