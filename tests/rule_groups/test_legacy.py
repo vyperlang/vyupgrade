@@ -127,14 +127,24 @@ def make(timestamp: uint256) -> Point:
     assert "return Point(ts=timestamp)" in result.source
 
 
-@pytest.mark.parametrize("function", [
-    "def echo(values: DynArray[uint256, timestamp], n: uint256 = timestamp) "
-    "-> DynArray[uint256, timestamp]:\n    return values\n",
-    "def prefix(data: Bytes[32]) -> Bytes[32]:\n    return data[0:timestamp]\n",
-])
-def test_vy202_preserves_timestamp_expressions(config, function: str) -> None:
-    source = "# @version 0.3.10\ntimestamp: constant(uint256) = 2\n\n@external\n" + function
+@pytest.mark.parametrize("source", [
+    """# @version <=0.3.10
+timestamp: constant(uint256) = 2
+values: uint256[
+    timestamp
+]
 
+@external
+def echo(values: DynArray[uint256, timestamp], n: uint256 = timestamp) -> DynArray[uint256, timestamp]:
+    return values
+""",
+    """# @version 0.3.10
+@external
+def prefix(data: Bytes[32], timestamp: uint256) -> Bytes[32]:
+    return data[0:timestamp]
+""",
+])
+def test_vy202_preserves_timestamp_expressions(config, source: str) -> None:
     result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY202"})))
 
     assert result.source == source
@@ -601,6 +611,7 @@ struct Ramp:
 
 period_timestamp: public(HashMap[int128, timestamp])
 last_epoch_time: public(timestamp)
+by_time: address[timestamp]
 
 @external
 def f(
@@ -621,6 +632,7 @@ def f(
     assert "initial_time: uint256" in result.source
     assert "period_timestamp: public(HashMap[int128, uint256])" in result.source
     assert "last_epoch_time: public(uint256)" in result.source
+    assert "by_time: HashMap[uint256, address]" in result.source
     assert "def f(\n    values: uint256[2],\n) -> uint256:" in result.source
     assert "return block.timestamp" in result.source
 

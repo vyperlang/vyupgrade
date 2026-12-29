@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import re
 import tokenize
+import unicodedata
 from collections.abc import Iterator
 
 from ..analysis import SourceFacts
@@ -225,13 +226,23 @@ def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
         return []
 
     floor = context.migration.source_floor
-    subscript_maps = floor is not None and floor < VyperVersion("0.1.0b6")
+    subscript_maps = floor is None or floor < VyperVersion("0.1.0b6")
     edits: list[TextEdit] = []
     size = len("timestamp")
     for tokens in logical_statement_tokens(source):
-        if not any(token.string == "timestamp" for token in tokens):
+        if not any(
+            token.type == tokenize.NAME and unicodedata.normalize("NFKC", token.string) == "timestamp"
+            for token in tokens
+        ):
             continue
         first_line, first_column = tokens[0].start
+        module_scope = not tokens[0].line[:first_column].rsplit("\f", 1)[-1]
+        if (
+            module_scope
+            and tokens[0].string in {"struct", "interface", "contract", "enum", "flag", "event", "error"}
+            and unicodedata.normalize("NFKC", tokens[1].string) == "timestamp"
+        ):
+            return []
         last_line, last_column = tokens[-1].end
         start = context.line_offsets[first_line - 1] + first_column
         end = context.line_offsets[last_line - 1] + last_column
@@ -243,6 +254,16 @@ def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
         lines = statement.split("\n")
         for node in ast.walk(tree):
             match node:
+                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                    if any((alias.asname or alias.name) == "timestamp" for alias in aliases):
+                        return []
+                    continue
+                case ast.AnnAssign(target=ast.Name(id=target)) if module_scope and node in tree.body:
+                    if target == "timestamp":
+                        return []
+                    if target in {"implements", "initializes", "uses", "exports"}:
+                        continue
+                    annotation = node.annotation
                 case (
                     ast.AnnAssign(annotation=annotation)
                     | ast.arg(annotation=annotation)
