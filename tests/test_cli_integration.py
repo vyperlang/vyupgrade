@@ -1044,6 +1044,40 @@ def __init__():
     ]
 
 
+def _pin_legacy_compiler(tmp_path: Path, project_version: str) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        f"""[project]
+name = "legacy-layout"
+version = "0.1.0"
+requires-python = ">=3.8,<3.9"
+dependencies = ["vyper=={project_version}", "setuptools<82"]
+""",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("version", ["0.1.0b17", "0.2.4"])
+def test_real_project_array_getters_without_pragma(tmp_path: Path, version: str) -> None:
+    _pin_legacy_compiler(tmp_path, version)
+    contract = tmp_path / "Pool.vy"
+    contract.write_text(
+        "\uff49: constant(uint256) = 2\n"
+        "i_2: constant(uint256) = 3\n"
+        "__\uff43oins: address[2]\n"
+        "coins: public(address[i])  # supported coins\n"
+        "balances: public(uint256[2])\n",
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.json"
+    args = [str(contract), "--write", "--target-version", "0.3.0", "--report-json", str(report)]
+
+    assert main([*args, "--allow-storage-layout-change"]) == 0
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    assert validation["source_compiler"] == version
+    assert validation["abi_equal"] is True
+    assert validation["method_ids_equal"] is True
+
+
 @pytest.mark.parametrize(
     ("project_version", "requested_version", "expected_status", "unavailable"),
     [("0.2.4", "0.2.16", "degraded", ("layout",)), ("0.2.16", "0.2.4", "passed", ())],
@@ -1055,15 +1089,7 @@ def test_real_project_source_layout_depends_on_resolved_compiler(
     expected_status: str,
     unavailable: tuple[str, ...],
 ) -> None:
-    (tmp_path / "pyproject.toml").write_text(
-        f"""[project]
-name = "legacy-layout"
-version = "0.1.0"
-requires-python = ">=3.8,<3.9"
-dependencies = ["vyper=={project_version}", "setuptools<82"]
-""",
-        encoding="utf-8",
-    )
+    _pin_legacy_compiler(tmp_path, project_version)
     contract = tmp_path / "Owned.vy"
     contract.write_text(
         f"# @version {project_version}\nowner: public(address)\n",

@@ -48,6 +48,7 @@ from .versions import (
     compiler_version_for_spec,
     default_evm_version_for_spec,
     infer_pragma,
+    parse_version,
 )
 
 
@@ -200,9 +201,13 @@ def prepare_migrations(
             attempt.compiler_label if attempt is not None else None
         )
         file_config = replace(config, source_version=source_version, source_ast=None)
-        facts = CompilerFacts.from_artifacts(
-            source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None
-        )
+        if source_compile.status in {"passed", "degraded"}:
+            facts = CompilerFacts.from_artifacts(
+                source_compile.artifacts,
+                compiler_version=parse_version(source_compile.resolved_compiler),
+            )
+        else:
+            facts = CompilerFacts()
         interface_wildcards = wildcard_plans.get(request.path.resolve())
         if interface_wildcards is None:
             rewrite = apply_rules(request.original, file_config, request.path, compiler_facts=facts)

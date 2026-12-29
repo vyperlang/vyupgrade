@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+import keyword
 import re
 import tokenize
+import unicodedata
 from collections.abc import Iterator
 
 from ..analysis import SourceFacts
@@ -16,6 +18,7 @@ from ..rule_helpers import (
     is_attribute_name as _is_attribute_name,
     is_keyword_argument_name as _is_keyword_argument_name,
     line_match_starts_outside_string as _line_match_starts_outside_string,
+    legacy_map_key_type,
     pre_021_context as _pre_021_context,
     remove_constructor_decorators as _remove_constructor_decorators,
 )
@@ -30,10 +33,10 @@ from ..source import (
     TextEdit,
     apply_edits,
     code_mask,
-    code_identifiers,
     find_matching,
     line_number,
     logical_statement_tokens,
+    lone_cr_as_lf,
     split_top_level_args,
     span_is_code,
 )
@@ -343,7 +346,8 @@ def _event_kwargs(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagn
 def _legacy_public_fixed_array_getters(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
-    if not _pre_021_context(rule_context.migration):
+    version = rule_context.compiler_facts.compiler_version or rule_context.migration.source_floor
+    if version is None or version >= VyperVersion("0.2.1"):
         return rule_context.source, [], []
     source = rule_context.source
     mask = rule_context.code_mask
@@ -351,16 +355,23 @@ def _legacy_public_fixed_array_getters(
     if not declarations:
         return source, [], []
 
-    used = code_identifiers(source)
+    used = {
+        unicodedata.normalize("NFKC", token.string)
+        for statement in logical_statement_tokens(source)
+        for token in statement
+        if token.type == tokenize.NAME
+    }
+    index_name = _legacy_public_getter_name("i", used)
+    functions = set(rule_context.facts.function_names.values())
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     getters: list[str] = []
     renames: dict[str, str] = {}
     for declaration in declarations:
         name = declaration.group("name")
-        if re.search(rf"^[ \t]*def[ \t]+{re.escape(name)}[ \t]*\(", source, re.MULTILINE):
+        if name in functions:
             continue
-        backing_name = _legacy_public_getter_backing_name(name, used)
+        backing_name = _legacy_public_getter_name(f"__{name}", used)
         used.add(backing_name)
         value_type = declaration.group("type").strip()
         bound = declaration.group("bound").strip()
@@ -383,27 +394,30 @@ def _legacy_public_fixed_array_getters(
             "\n"
             "@view\n"
             "@external\n"
-            f"def {name}(i: int128) -> {value_type}:\n"
-            f"    return self.{backing_name}[convert(i, uint256)]\n"
+            f"def {name}({index_name}: int128) -> {value_type}:\n"
+            f"    return self.{backing_name}[convert({index_name}, uint256)]\n"
         )
 
     if not renames:
         return source, [], []
 
-    for name, backing_name in renames.items():
-        for match in re.finditer(rf"\bself\.{re.escape(name)}\b", source):
-            if not span_is_code(mask, match.start(), match.end()):
-                continue
-            edits.append(TextEdit(match.start(), match.end(), f"self.{backing_name}"))
-            fixes.append(
-                Fix(
-                    "VY223",
-                    line_number(source, match.start()),
-                    "renamed legacy public fixed array storage reference",
-                    f"self.{name}",
-                    f"self.{backing_name}",
-                )
+    for attribute in _self_attributes(source):
+        name = unicodedata.normalize("NFKC", attribute.string)
+        if name not in renames:
+            continue
+        backing_name = renames[name]
+        line, column = attribute.start
+        start = rule_context.line_offsets[line - 1] + column
+        edits.append(TextEdit(start, start + len(attribute.string), backing_name))
+        fixes.append(
+            Fix(
+                "VY223",
+                line,
+                "renamed legacy public fixed array storage reference",
+                attribute.string,
+                backing_name,
             )
+        )
 
     insert_at = len(source)
     prefix = "" if source.endswith("\n") else "\n"
@@ -426,26 +440,50 @@ def _legacy_public_fixed_array_declarations(source: str, mask: list[bool]):
         r"^(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*"
         r"public[ \t]*\([ \t]*(?P<type>[^()\n\[\]]+)[ \t]*"
         r"\[[ \t]*(?P<bound>[^\]\n]+)[ \t]*\][ \t]*\)"
-        r"(?P<comment>[ \t]*(?:#.*)?)$",
+        r"(?P<comment>[ \t]*(?:#[^\r\n]*)?)(?=\r?$)",
         re.MULTILINE,
     )
-    for match in pattern.finditer(source):
-        if match.group("indent") or not span_is_code(mask, match.start(), match.end()):
+    for match in pattern.finditer(lone_cr_as_lf(source)):
+        if match.group("indent") or not span_is_code(mask, match.start(), match.start("comment")):
             continue
         value_type = match.group("type").strip()
+        if value_type in ("bytes", "string") or legacy_map_key_type(match.group("bound").strip()):
+            continue
         if value_type.startswith(("Bytes", "String", "DynArray", "HashMap")):
             continue
         yield match
 
 
-def _legacy_public_getter_backing_name(name: str, used: set[str]) -> str:
-    candidate = f"__{name}"
-    if candidate not in used:
-        return candidate
+def _self_attributes(source: str) -> Iterator[tokenize.TokenInfo]:
+    for tokens in logical_statement_tokens(source):
+        for i, token in enumerate(tokens):
+            if token.type != tokenize.NAME or unicodedata.normalize("NFKC", token.string) != "self":
+                continue
+            left, right = i - 1, i + 1
+            while (
+                left >= 0 and right < len(tokens)
+                and tokens[left].string == "(" and tokens[right].string == ")"
+            ):
+                left -= 1
+                right += 1
+            if right + 1 >= len(tokens) or tokens[right].string != ".":
+                continue
+            if left >= 0:
+                before = tokens[left]
+                if before.string in {".", ")", "]"}:
+                    continue
+                if before.type == tokenize.NAME and not keyword.iskeyword(before.string):
+                    continue
+            yield tokens[right + 1]
+
+
+def _legacy_public_getter_name(name: str, used: set[str]) -> str:
+    if name not in used:
+        return name
     index = 2
-    while f"__{name}_{index}" in used:
+    while f"{name}_{index}" in used:
         index += 1
-    return f"__{name}_{index}"
+    return f"{name}_{index}"
 
 
 def _legacy_dynamic_types(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:

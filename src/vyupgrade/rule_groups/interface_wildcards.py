@@ -456,9 +456,10 @@ def _legacy_migration_is_unrelated(
     from ..rules import RULE_CHANGES, apply_rules
 
     file_config = replace(config, source_version=spec, source_ast=None)
-    candidate = apply_rules(
-        source, file_config, path, compiler_facts=CompilerFacts.from_artifacts(result.artifacts),
-    ).source
+    facts = CompilerFacts.from_artifacts(
+        result.artifacts, compiler_version=parse_version(result.resolved_compiler)
+    )
+    candidate = apply_rules(source, file_config, path, compiler_facts=facts).source
     context = MigrationContext.from_specs(spec or infer_pragma(source), config.target_version)
     if config.split_interfaces and is_enabled("VY120", config, context, RULE_CHANGES):
         candidate = split_interfaces_to_vyi(candidate, path).source
