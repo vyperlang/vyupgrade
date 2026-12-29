@@ -1061,8 +1061,9 @@ def test_real_project_array_getters_without_pragma(tmp_path: Path, version: str)
     _pin_legacy_compiler(tmp_path, version)
     contract = tmp_path / "Pool.vy"
     contract.write_text(
-        "i: constant(uint256) = 2\n"
+        "\uff49: constant(uint256) = 2\n"
         "i_2: constant(uint256) = 3\n"
+        "__\uff43oins: address[2]\n"
         "coins: public(address[i])  # supported coins\n"
         "balances: public(uint256[2])\n",
         encoding="utf-8",

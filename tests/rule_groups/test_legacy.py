@@ -550,14 +550,14 @@ coins: public(address[2])  # supported coins
 
 @public
 def update(a: address):
-    self . coins[0] = (self).coins[1]  # self.coins
+    \uff53elf . coins[0] = (self).\uff43oins[1]  # self.coins
     self.coins[1] = (self  # keep
                      .coins[0])
     assert record.coins[0] == lookup(self).coins[1], "self.coins"
 """
     result = apply_rules(source, config(select=frozenset({"VY223"})))
 
-    assert "self . __coins[0] = (self).__coins[1]  # self.coins" in result.source
+    assert "\uff53elf . __coins[0] = (self).__coins[1]  # self.coins" in result.source
     assert "self.__coins[1] = (self  # keep\n                     .__coins[0])" in result.source
     assert 'record.coins[0] == lookup(self).coins[1], "self.coins"' in result.source
 

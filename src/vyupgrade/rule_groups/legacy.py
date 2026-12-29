@@ -4,6 +4,7 @@ import ast
 import keyword
 import re
 import tokenize
+import unicodedata
 from collections.abc import Iterator
 
 from ..analysis import SourceFacts
@@ -32,7 +33,6 @@ from ..source import (
     TextEdit,
     apply_edits,
     code_mask,
-    code_identifiers,
     find_matching,
     line_number,
     logical_statement_tokens,
@@ -355,7 +355,12 @@ def _legacy_public_fixed_array_getters(
     if not declarations:
         return source, [], []
 
-    used = code_identifiers(source)
+    used = {
+        unicodedata.normalize("NFKC", token.string)
+        for statement in logical_statement_tokens(source)
+        for token in statement
+        if token.type == tokenize.NAME
+    }
     index_name = _legacy_public_getter_name("i", used)
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
@@ -396,9 +401,10 @@ def _legacy_public_fixed_array_getters(
         return source, [], []
 
     for attribute in _self_attributes(source):
-        if attribute.string not in renames:
+        name = unicodedata.normalize("NFKC", attribute.string)
+        if name not in renames:
             continue
-        backing_name = renames[attribute.string]
+        backing_name = renames[name]
         line, column = attribute.start
         start = rule_context.line_offsets[line - 1] + column
         edits.append(TextEdit(start, start + len(attribute.string), backing_name))
@@ -450,7 +456,7 @@ def _legacy_public_fixed_array_declarations(source: str, mask: list[bool]):
 def _self_attributes(source: str) -> Iterator[tokenize.TokenInfo]:
     for tokens in logical_statement_tokens(source):
         for i, token in enumerate(tokens):
-            if token.string != "self":
+            if token.type != tokenize.NAME or unicodedata.normalize("NFKC", token.string) != "self":
                 continue
             left, right = i - 1, i + 1
             while (
