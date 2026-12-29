@@ -351,6 +351,20 @@ def f():
     assert result.source.startswith("#pragma version 0.4.3\n")
 
 
+@pytest.mark.parametrize("pragma", ["", "# @version 0.3.10\r\n"])
+def test_bom_prefixed_pragma_migration_is_idempotent(config, pragma: str) -> None:
+    body = "timestamp: constant(uint256) = 2\r\nvalues: uint256[\r\n    timestamp\r\n]\r\n"
+    source = "\ufeff" + pragma + body
+    settings = config(target_version="0.4.3")
+
+    first = apply_rules(source, settings)
+    second = apply_rules(first.source, settings)
+
+    assert first.source == "\ufeff#pragma version 0.4.3\r\n" + body
+    assert second.source == first.source
+    assert not second.fixes
+
+
 def test_pragma_can_be_stripped_without_leaving_a_blank_line(config) -> None:
     source = """# @version 0.3.10
 @external
