@@ -251,27 +251,10 @@ def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
             tree = ast.parse(statement + " pass" if tokens[-1].string == ":" else statement)
         except SyntaxError:
             continue
+        if module_scope and any(_binds_timestamp(node) for node in tree.body):
+            return []
         lines = statement.split("\n")
-        for node in ast.walk(tree):
-            match node:
-                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                    if any((alias.asname or alias.name) == "timestamp" for alias in aliases):
-                        return []
-                    continue
-                case ast.AnnAssign(target=ast.Name(id=target)) if module_scope and node in tree.body:
-                    if target == "timestamp":
-                        return []
-                    if target in {"implements", "initializes", "uses", "exports"}:
-                        continue
-                    annotation = node.annotation
-                case (
-                    ast.AnnAssign(annotation=annotation)
-                    | ast.arg(annotation=annotation)
-                    | ast.FunctionDef(returns=annotation)
-                ):
-                    pass
-                case _:
-                    continue
+        for annotation in _statement_annotations(tree, module_scope=module_scope):
             for name in _timestamp_type_names(annotation, subscript_maps=subscript_maps):
                 prefix = lines[name.lineno - 1].encode()[:name.col_offset].decode()
                 offset = context.line_offsets[first_line + name.lineno - 2] + len(prefix)
@@ -282,8 +265,32 @@ def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
     return edits
 
 
+def _binds_timestamp(node: ast.stmt) -> bool:
+    match node:
+        case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+            return any((alias.asname or alias.name) == "timestamp" for alias in aliases)
+        case ast.AnnAssign(target=ast.Name(id="timestamp")):
+            return True
+    return False
+
+
+def _statement_annotations(tree: ast.Module, *, module_scope: bool) -> Iterator[ast.expr]:
+    for node in ast.walk(tree):
+        match node:
+            case ast.AnnAssign(
+                target=ast.Name(id="implements" | "initializes" | "uses" | "exports"),
+            ) if module_scope and node in tree.body:
+                continue
+            case (
+                ast.AnnAssign(annotation=annotation)
+                | ast.arg(annotation=annotation)
+                | ast.FunctionDef(returns=annotation)
+            ) if annotation is not None:
+                yield annotation
+
+
 def _timestamp_type_names(
-    annotation: ast.expr | None, *, subscript_maps: bool
+    annotation: ast.expr, *, subscript_maps: bool
 ) -> Iterator[ast.Name]:
     match annotation:
         case ast.Name(id="timestamp") as name:
