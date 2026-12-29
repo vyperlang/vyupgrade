@@ -79,7 +79,9 @@ def _legacy_decorators(rule_context: RuleContext) -> tuple[str, list[Fix], list[
         "constant": "view",
     }
     mask = rule_context.code_mask
-    pattern = re.compile(r"^([ \t]*)@(public|private|constant)([ \t]*(?:#.*)?$)", re.MULTILINE)
+    pattern = re.compile(
+        r"(?:\A|(?<=[\r\n]))([ \t]*)@(public|private|constant)([ \t]*(?:#[^\r\n]*)?)(?=[\r\n]|\Z)"
+    )
 
     def repl(match: re.Match[str]) -> str:
         if not _line_match_starts_outside_string(source, mask, match.start()):

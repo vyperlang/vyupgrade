@@ -755,3 +755,25 @@ def f(num: uint256) -> uint256:
     assert "def f(num: uint256)" in result.source
     assert "return num" in result.source
     assert not ({"VY216", "VY217", "VY218", "VY219", "VY221"} & {fix.rule for fix in result.fixes})
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_legacy_decorators_preserve_line_endings_and_noncode(newline: str, config) -> None:
+    source = '''# @version 0.1.0b17
+# @public
+@public
+@constant  # keep @constant here
+def first() -> int128:
+    """
+@public
+@constant
+    """
+    return 1
+'''
+    expected = source.replace("\n@public\n@constant  #", "\n@external\n@view  #", 1)
+    settings = config(target_version="0.4.3", select=frozenset({"VY201"}))
+
+    result = apply_rules(source.replace("\n", newline), settings)
+
+    assert result.source == expected.replace("\n", newline)
+    assert [(fix.rule, fix.line) for fix in result.fixes] == [("VY201", 3), ("VY201", 4)]
