@@ -100,17 +100,10 @@ def _legacy_maps_and_interfaces(
 
         current = pattern.sub(mutability_repl, current)
         if legacy_source:
-            mask = code_mask(current)
-            interfaces = {
-                match.group(1)
-                for match in re.finditer(
-                    r"^interface[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*:", current, re.MULTILINE
-                )
-                if span_is_code(mask, match.start(), match.end())
-            }
+            interfaces = _inline_interface_names(current, code_mask(current))
             current, storage_fixes = _rewrite_legacy_interface_storage_vars(current, interfaces)
             fixes.extend(storage_fixes)
-            current, payable_fixes = _rewrite_value_call_interface_methods_payable(current, interfaces)
+            current, payable_fixes = _rewrite_value_call_interface_methods_payable(current)
             fixes.extend(payable_fixes)
     return current, fixes, []
 
@@ -209,9 +202,20 @@ def _cast_legacy_address_interface_calls(
     return apply_edits(source, edits), fixes
 
 
-def _rewrite_value_call_interface_methods_payable(
-    source: str, interfaces: set[str]
-) -> tuple[str, list[Fix]]:
+def _inline_interface_names(source: str, mask: list[bool]) -> set[str]:
+    return {
+        match.group(1)
+        for match in re.finditer(
+            r"^interface[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*:", source, re.MULTILINE
+        )
+        if span_is_code(mask, match.start(), match.end())
+    }
+
+
+def _rewrite_value_call_interface_methods_payable(source: str) -> tuple[str, list[Fix]]:
+    text = lone_cr_as_lf(source)
+    mask = code_mask(source)
+    interfaces = _inline_interface_names(text, mask)
     methods: set[tuple[str, str]] = set()
     for _, end, _, method, interface in interface_cast_call_matches(source, interfaces):
         close = find_matching(source, end - 1)
@@ -222,16 +226,16 @@ def _rewrite_value_call_interface_methods_payable(
             methods.add((interface, method))
     if not methods:
         return source, []
-    mask = code_mask(source)
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
     interface = None
     # Any other top-level declaration ends the interface block.
     for match in re.finditer(
         r"^interface[ \t]+(?P<interface>[A-Za-z_][A-Za-z0-9_]*)[ \t]*:|^[^\s#]|"
-        r"^[ \t]+def[ \t]+(?P<method>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^#\n]*\)"
-        r"[ \t]*(?:->[ \t]*[^:#\n]+)?[ \t]*:[ \t]*(?P<mode>nonpayable)[ \t]*(?:#.*)?$",
-        lone_cr_as_lf(source),
+        r"^[ \t]+def[ \t]+(?P<method>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^#\r\n]*\)"
+        r"[ \t]*(?:->[ \t]*[^:#\r\n]+)?[ \t]*:[ \t]*(?P<mode>nonpayable)"
+        r"[ \t]*(?:#[^\r\n]*)?(?=[\r\n]|\Z)",
+        text,
         re.MULTILINE,
     ):
         if not _line_match_starts_outside_string(source, mask, match.start()):
@@ -240,6 +244,8 @@ def _rewrite_value_call_interface_methods_payable(
             interface = match["interface"]
             continue
         if (interface, match["method"]) not in methods:
+            continue
+        if not span_is_code(mask, match.start("mode"), match.end("mode")):
             continue
         before = source[match.start() : match.end()]
         replacement = (
