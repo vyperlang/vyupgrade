@@ -112,6 +112,46 @@ def expires_at(ts: timestamp) -> timestamp:
     assert "uint256: uint256" not in result.source
 
 
+def test_timestamp_struct_field_value_survives_migration(config) -> None:
+    source = """# @version 0.3.10
+struct Point:
+    ts: uint256
+
+@internal
+def make(timestamp: uint256) -> Point:
+    return Point({ts: timestamp})
+"""
+
+    result = apply_rules(source, config(target_version="0.4.3"))
+
+    assert "return Point(ts=timestamp)" in result.source
+
+
+@pytest.mark.parametrize("source", [
+    """# @version <=0.3.10
+timestamp: constant(uint256) = 2
+values: uint256[
+    timestamp
+]
+
+@external
+def echo(values: DynArray[uint256, timestamp], n: uint256 = timestamp) -> DynArray[uint256, timestamp]:
+    return values
+""",
+    """# @version 0.3.10
+@external
+def prefix(data: Bytes[32], timestamp: uint256) -> Bytes[32]:
+    return data[0:timestamp]
+""",
+    "\ufefftimestamp: constant(uint256) = 2\nvalues: uint256[\n    timestamp\n]\n",
+    "\ufeffstruct timestamp:\n    seconds_: uint256\nentries: DynArray[\n    timestamp, 4\n]\n",
+])
+def test_vy202_preserves_timestamp_expressions(config, source: str) -> None:
+    result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY202"})))
+
+    assert result.source == source
+
+
 def test_event_logs_rewrite_multiline_arguments_with_comments(config) -> None:
     source = """# @version 0.3.10
 event StrategyReported:
@@ -311,6 +351,20 @@ def f():
     assert result.source.startswith("#pragma version 0.4.3\n")
 
 
+@pytest.mark.parametrize("pragma", ["", "# @version 0.3.10\r\n"])
+def test_bom_prefixed_pragma_migration_is_idempotent(config, pragma: str) -> None:
+    body = "timestamp: constant(uint256) = 2\r\nvalues: uint256[\r\n    timestamp\r\n]\r\n"
+    source = "\ufeff" + pragma + body
+    settings = config(target_version="0.4.3")
+
+    first = apply_rules(source, settings)
+    second = apply_rules(first.source, settings)
+
+    assert first.source == "\ufeff#pragma version 0.4.3\r\n" + body
+    assert second.source == first.source
+    assert not second.fixes
+
+
 def test_pragma_can_be_stripped_without_leaving_a_blank_line(config) -> None:
     source = """# @version 0.3.10
 @external
@@ -328,6 +382,15 @@ def f():
         ("VY001", "removed version pragma")
     ]
     assert apply_rules(result.source, config(strip_pragma=True)).source == result.source
+
+
+def test_stripping_pragma_after_bom_preserves_next_line_rewrites(config) -> None:
+    source = "\ufeff# @version >=0.3.10\nfrom vyper.interfaces import ERC20\n"
+    settings = config(source_version="0.3.10", target_version="0.4.3", strip_pragma=True)
+
+    result = apply_rules(source, settings)
+
+    assert result.source == "\ufeff\nfrom ethereum.ercs import IERC20\n"
 
 
 def test_strip_pragma_does_not_add_a_missing_pragma_or_touch_docstrings(config) -> None:
@@ -560,7 +623,9 @@ Transfer: event({_from: indexed(address), _to: indexed(address), _value: uint256
 
 
 def test_legacy_timestamp_type_rewrites_in_type_positions(config) -> None:
-    source = """event CommitNewAdmin:
+    source = """LegacyEvent: event({deadline: indexed(timestamp)})
+
+event CommitNewAdmin:
     deadline: indexed(timestamp)
 
 event Start:
@@ -571,9 +636,14 @@ struct Ramp:
 
 period_timestamp: public(HashMap[int128, timestamp])
 last_epoch_time: public(timestamp)
+by_time: address[timestamp]
+uses: map(address, timestamp)
+exports: public(timestamp)
 
 @external
-def f() -> timestamp:
+def f(
+    values: timestamp[2],
+) -> timestamp:
     log Start(timestamp=block.timestamp)
     self.point_history[0] = Point({ts: block.timestamp})
     return block.timestamp
@@ -581,6 +651,7 @@ def f() -> timestamp:
 
     result = apply_rules(source, config(target_version="0.2.1"))
 
+    assert "event LegacyEvent:\n    deadline: indexed(uint256)" in result.source
     assert "deadline: indexed(uint256)" in result.source
     assert "timestamp: uint256" in result.source
     assert "log Start(timestamp=block.timestamp)" in result.source
@@ -588,8 +659,18 @@ def f() -> timestamp:
     assert "initial_time: uint256" in result.source
     assert "period_timestamp: public(HashMap[int128, uint256])" in result.source
     assert "last_epoch_time: public(uint256)" in result.source
-    assert "def f() -> uint256:" in result.source
+    assert "by_time: HashMap[uint256, address]" in result.source
+    assert "uses: HashMap[address, uint256]" in result.source
+    assert "exports: public(uint256)" in result.source
+    assert "def f(\n    values: uint256[2],\n) -> uint256:" in result.source
     assert "return block.timestamp" in result.source
+
+
+def test_timestamp_type_in_one_line_legacy_struct(config) -> None:
+    source = "struct Record: deadline: timestamp\nrecord: Record\n"
+    result = apply_rules(source, config(source_version="0.1.0b17", target_version="0.2.1"))
+
+    assert result.source == "struct Record: deadline: uint256\nrecord: Record\n"
 
 
 def test_legacy_as_unitless_number_is_unwrapped(config) -> None:
