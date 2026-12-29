@@ -7,6 +7,7 @@ from ..rule_helpers import (
     find_matching_open as _find_matching_open,
     insert_import as _insert_import,
     line_match_starts_outside_string as _line_match_starts_outside_string,
+    legacy_map_key_type,
     pre_021_context as _pre_021_context,
 )
 from ..rule_registry import Rule, RuleContext, target_floor
@@ -342,7 +343,7 @@ def _next_legacy_subscript_map_edit(source: str) -> tuple[TextEdit, str, str] | 
         if close is None:
             continue
         key = source[open_index + 1 : close].strip()
-        if not _legacy_map_key_type(key):
+        if not legacy_map_key_type(key):
             continue
         value_start = _legacy_map_value_start(source, open_index)
         if value_start is None:
@@ -353,10 +354,6 @@ def _next_legacy_subscript_map_edit(source: str) -> tuple[TextEdit, str, str] | 
         after = f"HashMap[{key}, {value}]"
         return TextEdit(value_start, close + 1, after), before, after
     return None
-
-
-def _legacy_map_key_type(text: str) -> bool:
-    return bool(re.fullmatch(r"address|bool|bytes[0-9]+|u?int(?:8|16|32|64|128|256)?", text))
 
 
 def _legacy_map_value_start(source: str, open_index: int) -> int | None:

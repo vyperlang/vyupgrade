@@ -41,6 +41,10 @@ def pre_021_context(context: MigrationContext) -> bool:
     return context.source_floor is None or context.source_floor < VyperVersion("0.2.1")
 
 
+def legacy_map_key_type(text: str) -> bool:
+    return bool(re.fullmatch(r"address|bool|bytes[0-9]+|u?int(?:8|16|32|64|128|256)?", text))
+
+
 def innermost_non_overlapping(
     edits: list[TextEdit], fixes: list[Fix]
 ) -> tuple[list[TextEdit], list[Fix]]:

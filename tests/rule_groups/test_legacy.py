@@ -495,7 +495,8 @@ def g() -> String[2]:
     assert [d.rule for d in result.diagnostics] == ["VYD024", "VYD024"]
 
 
-def test_legacy_public_fixed_array_getter_preserves_int128_selector(config) -> None:
+@pytest.mark.parametrize("eol", ["\n", "\r"])
+def test_legacy_public_fixed_array_getter_preserves_int128_selector(config, eol: str) -> None:
     source = """# @version 0.1.0b17
 coins: public(address[2])  # supported coins
 balances: public(uint256[N_COINS])
@@ -507,7 +508,9 @@ def first() -> address:
     return self.coins[0]
 """
 
-    result = apply_rules(source, config(target_version="0.4.3"))
+    result = apply_rules(
+        source.replace("\n", eol), config(target_version="0.4.3", strip_pragma=True)
+    )
 
     assert "__coins: address[2]  # supported coins" in result.source
     assert "__balances: uint256[N_COINS]" in result.source
@@ -519,6 +522,25 @@ def first() -> address:
     assert "return self.__balances[convert(i, uint256)]" in result.source
     assert "return self.__coins[0]" in result.source
     assert any(fix.rule == "VY223" for fix in result.fixes)
+
+
+@pytest.mark.parametrize(
+    ("version", "declaration", "expected"),
+    [
+        ("0.1.0b17", "string[32]", "String[32]"),
+        ("0.1.0b17", "bytes[100]", "Bytes[100]"),
+        ("0.1.0b4", "uint256[address]", "HashMap[address, uint256]"),
+        (None, "address[2]", "address[2]"),
+    ],
+)
+def test_keep_native_public_getter(
+    config, version: str | None, declaration: str, expected: str
+) -> None:
+    source = f"items: public({declaration})  # recorded items\n"
+    result = apply_rules(source, config(source_version=version, target_version="0.4.3"))
+
+    assert f"items: public({expected})  # recorded items" in result.source
+    assert not any(fix.rule == "VY223" for fix in result.fixes)
 
 
 def test_delegate_raw_call_value_kwarg_removed(config) -> None:

@@ -16,6 +16,7 @@ from ..rule_helpers import (
     is_attribute_name as _is_attribute_name,
     is_keyword_argument_name as _is_keyword_argument_name,
     line_match_starts_outside_string as _line_match_starts_outside_string,
+    legacy_map_key_type,
     pre_021_context as _pre_021_context,
     remove_constructor_decorators as _remove_constructor_decorators,
 )
@@ -34,6 +35,7 @@ from ..source import (
     find_matching,
     line_number,
     logical_statement_tokens,
+    lone_cr_as_lf,
     split_top_level_args,
     span_is_code,
 )
@@ -343,7 +345,8 @@ def _event_kwargs(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagn
 def _legacy_public_fixed_array_getters(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
-    if not _pre_021_context(rule_context.migration):
+    context = rule_context.migration
+    if context.source_floor is None or not _pre_021_context(context):
         return rule_context.source, [], []
     source = rule_context.source
     mask = rule_context.code_mask
@@ -429,10 +432,12 @@ def _legacy_public_fixed_array_declarations(source: str, mask: list[bool]):
         r"(?P<comment>[ \t]*(?:#.*)?)$",
         re.MULTILINE,
     )
-    for match in pattern.finditer(source):
+    for match in pattern.finditer(lone_cr_as_lf(source)):
         if match.group("indent") or not span_is_code(mask, match.start(), match.start("comment")):
             continue
         value_type = match.group("type").strip()
+        if value_type in ("bytes", "string") or legacy_map_key_type(match.group("bound").strip()):
+            continue
         if value_type.startswith(("Bytes", "String", "DynArray", "HashMap")):
             continue
         yield match
