@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Validate a project module whose standalone compile reports only uninitialized
+  `uses:` errors through the project contracts that initialize it
+  (`consumer-roots`). This covers both single errors and grouped errors.
+  Managed compilers confirm direct and transitive initialization in the source
+  and target builds. With no qualifying source contract among the inputs, or
+  with `--source-vyper`, the standalone failure remains.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
