@@ -34,6 +34,7 @@ from ..source import (
     code_identifiers,
     find_matching,
     line_number,
+    line_offsets,
     logical_statement_tokens,
     lone_cr_as_lf,
     split_top_level_args,
@@ -67,7 +68,8 @@ def _pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]
         first_newline = re.search(r"\r\n|[\r\n]", source)
         newline = first_newline[0] if first_newline else "\n"
         pragma = f"#pragma version {config.target_version}"
-        edits.append(TextEdit(0, 0, pragma + newline))
+        start = int(source.startswith("\ufeff"))
+        edits.append(TextEdit(start, start, pragma + newline))
         fixes.append(Fix("VY001", 1, "added version pragma", "", pragma))
     return apply_edits(source, edits), fixes, []
 
@@ -221,12 +223,15 @@ def _ascii_string_literals(rule_context: RuleContext) -> tuple[str, list[Fix], l
 
 
 def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
-    source = context.source
+    bom_width = int(context.source.startswith("\ufeff"))
+    source = context.source[bom_width:]
     if "timestamp" not in source:
         return []
 
     floor = context.migration.source_floor
     subscript_maps = floor is None or floor < VyperVersion("0.1.0b6")
+    module_directives = floor is not None and floor >= VyperVersion("0.4.0")
+    offsets = line_offsets(source)
     edits: list[TextEdit] = []
     size = len("timestamp")
     for tokens in logical_statement_tokens(source):
@@ -244,8 +249,8 @@ def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
         ):
             return []
         last_line, last_column = tokens[-1].end
-        start = context.line_offsets[first_line - 1] + first_column
-        end = context.line_offsets[last_line - 1] + last_column
+        start = offsets[first_line - 1] + first_column
+        end = offsets[last_line - 1] + last_column
         statement = lone_cr_as_lf(source[start:end])
         try:
             tree = ast.parse(statement + " pass" if tokens[-1].string == ":" else statement)
@@ -254,14 +259,14 @@ def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
         if module_scope and any(_binds_timestamp(node) for node in tree.body):
             return []
         lines = statement.split("\n")
-        for annotation in _statement_annotations(tree, module_scope=module_scope):
+        for annotation in _statement_annotations(tree, module_directives=module_scope and module_directives):
             for name in _timestamp_type_names(annotation, subscript_maps=subscript_maps):
                 prefix = lines[name.lineno - 1].encode()[:name.col_offset].decode()
-                offset = context.line_offsets[first_line + name.lineno - 2] + len(prefix)
+                offset = offsets[first_line + name.lineno - 2] + len(prefix)
                 if name.lineno == 1:
                     offset += first_column
                 if source[offset:offset + size] == "timestamp":
-                    edits.append(TextEdit(offset, offset + size, "uint256"))
+                    edits.append(TextEdit(offset + bom_width, offset + bom_width + size, "uint256"))
     return edits
 
 
@@ -274,12 +279,12 @@ def _binds_timestamp(node: ast.stmt) -> bool:
     return False
 
 
-def _statement_annotations(tree: ast.Module, *, module_scope: bool) -> Iterator[ast.expr]:
+def _statement_annotations(tree: ast.Module, *, module_directives: bool) -> Iterator[ast.expr]:
     for node in ast.walk(tree):
         match node:
             case ast.AnnAssign(
                 target=ast.Name(id="implements" | "initializes" | "uses" | "exports"),
-            ) if module_scope and node in tree.body:
+            ) if module_directives and node in tree.body:
                 continue
             case (
                 ast.AnnAssign(annotation=annotation)

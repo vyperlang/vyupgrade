@@ -143,6 +143,8 @@ def echo(values: DynArray[uint256, timestamp], n: uint256 = timestamp) -> DynArr
 def prefix(data: Bytes[32], timestamp: uint256) -> Bytes[32]:
     return data[0:timestamp]
 """,
+    "\ufefftimestamp: constant(uint256) = 2\nvalues: uint256[\n    timestamp\n]\n",
+    "\ufeffstruct timestamp:\n    seconds_: uint256\nentries: DynArray[\n    timestamp, 4\n]\n",
 ])
 def test_vy202_preserves_timestamp_expressions(config, source: str) -> None:
     result = apply_rules(source, config(target_version="0.4.3", select=frozenset({"VY202"})))
@@ -612,6 +614,8 @@ struct Ramp:
 period_timestamp: public(HashMap[int128, timestamp])
 last_epoch_time: public(timestamp)
 by_time: address[timestamp]
+uses: map(address, timestamp)
+exports: public(timestamp)
 
 @external
 def f(
@@ -633,6 +637,8 @@ def f(
     assert "period_timestamp: public(HashMap[int128, uint256])" in result.source
     assert "last_epoch_time: public(uint256)" in result.source
     assert "by_time: HashMap[uint256, address]" in result.source
+    assert "uses: HashMap[address, uint256]" in result.source
+    assert "exports: public(uint256)" in result.source
     assert "def f(\n    values: uint256[2],\n) -> uint256:" in result.source
     assert "return block.timestamp" in result.source
 
