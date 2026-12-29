@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from vyupgrade.models import CompilerFacts
 from vyupgrade.rules import apply_rules
-from vyupgrade.versions import infer_pragma
+from vyupgrade.versions import VyperVersion, infer_pragma
 
 
 def test_docstring_only_function_body_gets_pass_for_0_4_target(config) -> None:
@@ -541,6 +542,15 @@ def test_keep_native_public_getter(
 
     assert f"items: public({expected})  # recorded items" in result.source
     assert not any(fix.rule == "VY223" for fix in result.fixes)
+
+
+def test_resolved_compiler_takes_precedence_over_legacy_floor(config) -> None:
+    source = "items: public(address[2])\n"
+    settings = config(source_version=">=0.1.0b17,<0.3.0", target_version="0.4.3")
+    facts = CompilerFacts(compiler_version=VyperVersion("0.2.16"))
+
+    assert "def items(i: int128)" in apply_rules(source, settings).source
+    assert source in apply_rules(source, settings, compiler_facts=facts).source
 
 
 def test_delegate_raw_call_value_kwarg_removed(config) -> None:

@@ -345,8 +345,8 @@ def _event_kwargs(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagn
 def _legacy_public_fixed_array_getters(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
-    context = rule_context.migration
-    if context.source_floor is None or not _pre_021_context(context):
+    version = rule_context.compiler_facts.compiler_version or rule_context.migration.source_floor
+    if version is None or version >= VyperVersion("0.2.1"):
         return rule_context.source, [], []
     source = rule_context.source
     mask = rule_context.code_mask
