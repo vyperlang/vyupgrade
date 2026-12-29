@@ -159,7 +159,11 @@ def prepare_migrations(
     requests: Iterable[MigrationRequest], config: Config, *, snapshot: ImportClosure | None = None
 ) -> MigrationBatch:
     """Compile and rewrite sources without mutating their destinations."""
-    request_list = tuple(requests)
+    # Only compiler evidence can move a project file to consumer-root validation.
+    request_list = tuple(
+        replace(request, consumer_roots=()) if request.role == "project" else request
+        for request in requests
+    )
     if request_list:
         snapshot = snapshot or resolve_import_closure(
             {request.path: request.original for request in request_list}, config.compiler_search_paths

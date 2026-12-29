@@ -24,7 +24,8 @@ def decide_run_validation(
         decision = decide_file_validation(report, config)
         report.validation_decision = decision
         decisions.append(decision)
-    for report in report_list:
+    # A dependency's consumer can be a project library that has consumer roots of its own.
+    for report in sorted(report_list, key=lambda report: report.role == "dependency"):
         if report.validation_mode != "consumer-roots":
             continue
         decision = _decide_consumer_root_validation(report, reports_by_path)

@@ -8,8 +8,8 @@ import pytest
 from vyupgrade import compiler, engine
 from vyupgrade.compiler import CompileResult
 from vyupgrade.engine import MigrationRequest, SourceCompileAttempt
-from vyupgrade.models import Config, Diagnostic, Fix, GeneratedFile, RewriteResult
-from vyupgrade.validation import validation_exit_code
+from vyupgrade.models import Config, Diagnostic, FileReport, Fix, GeneratedFile, RewriteResult
+from vyupgrade.validation import decide_run_validation, validation_exit_code
 
 
 VALIDATION_ARTIFACTS = {"abi": [], "method_identifiers": {}, "layout": {}}
@@ -566,6 +566,52 @@ def test_library_module_checks_initialization_on_its_managed_target(
         assert report.consumer_roots == ()
         assert decision.status == "blocked"
         assert [issue.code for issue in decision.blockers] == ["consumer_roots_unavailable"]
+
+
+def test_project_file_ignores_consumer_roots_its_caller_supplied(tmp_path: Path) -> None:
+    helper, root = tmp_path / "helper.vy", tmp_path / "main.vy"
+    helper.write_text("#pragma version 0.4.1\n\n@internal\ndef one() -> uint256:\n    return 1\n")
+    root.write_text(
+        "#pragma version 0.4.1\nfrom . import helper\n\n"
+        "@external\ndef one() -> uint256:\n    return helper.one()\n"
+    )
+    config = _config(tmp_path)
+    snapshot = compiler.resolve_import_closure({path: path.read_text() for path in (root, helper)}, ())
+    requests = [
+        engine.bounded_migration_request(
+            path, path.read_text(), config, consumer_roots=snapshot.consumers.get(path, ())
+        )
+        for path in (root, helper)
+    ]
+    assert requests[1].consumer_roots == (root,)
+
+    batch = engine.prepare_migrations(requests, config, snapshot=snapshot)
+    decision = engine.validate_migrations(batch, config)
+
+    assert [migration.report.validation_mode for migration in batch.files] == ["direct", "direct"]
+    assert batch.files[1].report.target_compile == "passed"
+    assert decision.status == "passed"
+
+
+def test_dependency_validation_reads_its_library_consumer_in_any_order(tmp_path: Path) -> None:
+    root = FileReport(
+        path=tmp_path / "main.vy", source_compile="passed", target_compile="passed", source_compiler="0.4.1"
+    )
+    library = FileReport(
+        path=tmp_path / "token.vy", validation_mode="consumer-roots", consumer_roots=(root.path,)
+    )
+    dependency = FileReport(
+        path=tmp_path / "ownable.vy",
+        role="dependency",
+        validation_mode="consumer-roots",
+        consumer_roots=(library.path,),
+    )
+
+    decide_run_validation((dependency, library, root), _config(tmp_path))
+
+    assert dependency.source_compile == dependency.target_compile == "passed"
+    assert dependency.source_compiler == "0.4.1"
+    assert dependency.validation_decision == library.validation_decision
 
 
 def test_validation_rejects_duplicate_resolved_destinations(monkeypatch, tmp_path: Path) -> None:
