@@ -384,6 +384,15 @@ def f():
     assert apply_rules(result.source, config(strip_pragma=True)).source == result.source
 
 
+def test_stripping_pragma_after_bom_preserves_next_line_rewrites(config) -> None:
+    source = "\ufeff# @version >=0.3.10\nfrom vyper.interfaces import ERC20\n"
+    settings = config(source_version="0.3.10", target_version="0.4.3", strip_pragma=True)
+
+    result = apply_rules(source, settings)
+
+    assert result.source == "\ufeff\nfrom ethereum.ercs import IERC20\n"
+
+
 def test_strip_pragma_does_not_add_a_missing_pragma_or_touch_docstrings(config) -> None:
     source = '''@external
 def f():

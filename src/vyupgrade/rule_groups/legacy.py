@@ -46,6 +46,7 @@ from ..versions import VyperVersion, version_pragmas
 def _pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
     config = rule_context.config
+    bom_width = int(source.startswith("\ufeff"))
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
     matched = False
@@ -54,7 +55,8 @@ def _pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]
         before = source[match.start() : match.start("eol")]
         if config.strip_pragma:
             after = ""
-            end = match.end()
+            # Keep the next line visible to line-anchored rules.
+            end = match.start("eol") if bom_width and match.start() == bom_width else match.end()
             message = "removed version pragma"
         else:
             after = f"{match['indent']}#pragma version {config.target_version}"
@@ -68,8 +70,7 @@ def _pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]
         first_newline = re.search(r"\r\n|[\r\n]", source)
         newline = first_newline[0] if first_newline else "\n"
         pragma = f"#pragma version {config.target_version}"
-        start = int(source.startswith("\ufeff"))
-        edits.append(TextEdit(start, start, pragma + newline))
+        edits.append(TextEdit(bom_width, bom_width, pragma + newline))
         fixes.append(Fix("VY001", 1, "added version pragma", "", pragma))
     return apply_edits(source, edits), fixes, []
 
