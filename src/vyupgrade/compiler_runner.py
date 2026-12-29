@@ -299,9 +299,14 @@ def _initialized_source_paths(data: CompilerData) -> list[str] | None:
 @contextlib.contextmanager
 def _capture_compiler_data(captured):
     try:
-        formats = importlib.import_module("vyper.compiler").OUTPUT_FORMATS
+        compiler = importlib.import_module("vyper.compiler")
+        formats = compiler.OUTPUT_FORMATS
         original = formats["ast_dict"]
     except (ImportError, AttributeError, KeyError):
+        yield
+        return
+    if not hasattr(compiler, "CompilerData"):
+        # Vyper 0.1 passes source text and metadata to the AST printer.
         yield
         return
 
