@@ -32,6 +32,9 @@ IMPORT_RENAMES = {
 }
 
 
+_PHYSICAL_LINE_START = r"(?:\A|(?<=[\r\n]))"
+
+
 def _legacy_maps_and_interfaces(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -50,8 +53,8 @@ def _legacy_maps_and_interfaces(
             )
             fixes.extend(address_interface_fixes)
         pattern = re.compile(
-            r"^([ \t]*)contract[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]*\([ \t]*\))?[ \t]*:",
-            re.MULTILINE,
+            _PHYSICAL_LINE_START
+            + r"([ \t]*)contract[ \t]+([A-Za-z_][A-Za-z0-9_]*)(?:[ \t]*\([ \t]*\))?[ \t]*:"
         )
         mask = code_mask(current)
 
@@ -73,13 +76,15 @@ def _legacy_maps_and_interfaces(
 
         current = pattern.sub(repl, current)
         pattern = re.compile(
-            r"^([ \t]*def[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\([^#\n]*\)[ \t]*(?:->[ \t]*[^:#\n]+)?[ \t]*:[ \t]*)(constant|modifying)([ \t]*(?:#.*)?$)",
-            re.MULTILINE,
+            _PHYSICAL_LINE_START
+            + r"([ \t]*def[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*\([^#\r\n]*\)"
+            r"[ \t]*(?:->[ \t]*[^:#\r\n]+)?[ \t]*:[ \t]*)(constant|modifying)"
+            r"([ \t]*(?:#[^\r\n]*)?)(?=[\r\n]|\Z)"
         )
         mutability_mask = code_mask(current)
 
         def mutability_repl(match: re.Match[str]) -> str:
-            if not _line_match_starts_outside_string(current, mutability_mask, match.start()):
+            if not span_is_code(mutability_mask, match.start(2), match.end(2)):
                 return match.group(0)
             before = match.group(0)
             after_keyword = "view" if match.group(2) == "constant" else "nonpayable"

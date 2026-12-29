@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.rules import apply_rules
 
 
-def test_legacy_interface_storage_assignment_lowers_to_address(config) -> None:
-    source = """# @version 0.1.0b16
+@pytest.mark.parametrize("suite", ["", "if _pool_token != ZERO_ADDRESS: ", "for i in range(1): "])
+def test_legacy_interface_storage_assignment_lowers_to_address(config, suite: str) -> None:
+    source = f"""# @version 0.1.0b16
 contract ERC20m:
     def transfer(_to: address, _value: uint256) -> bool: modifying
 
@@ -12,7 +15,7 @@ token: ERC20m
 
 @public
 def __init__(_pool_token: address):
-    self.token = ERC20m(_pool_token)
+    {suite}self.token = ERC20m(_pool_token)
 
 @public
 def transfer(_to: address, _value: uint256):
@@ -50,19 +53,53 @@ fixed_coins: address[2]
     assert "fixed_coins: address[2]" in result.source
 
 
-def test_legacy_interface_signature_mutability_rewrites(config) -> None:
-    source = """contract Controller():
-    def gauges(gauge_id: int128) -> address: constant
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_legacy_interface_signature_mutability_rewrites(config, newline: str) -> None:
+    example = '''"""
+contract Example:
+    def read() -> address: constant
+"""
+'''
+    source = example + """contract Registry():  # external registry
+    def coins(j: int128) -> address: constant
+
+owner: public(address)
 
 contract Token:
-    def mint(_to: address, _value: uint256): modifying
+    def mint(_to: address, _value: uint256): modifying  # legacy method
 """
+    expected = example + """interface Registry:  # external registry
+    def coins(j: int128) -> address: view
 
-    result = apply_rules(source, config(target_version="0.2.1"))
+owner: public(address)
 
-    assert "interface Controller:" in result.source
-    assert "def gauges(gauge_id: int128) -> address: view" in result.source
-    assert "def mint(_to: address, _value: uint256): nonpayable" in result.source
+interface Token:
+    def mint(_to: address, _value: uint256): nonpayable  # legacy method
+"""
+    settings = config(target_version="0.2.1", select=frozenset({"VY206"}))
+
+    result = apply_rules(source.replace("\n", newline), settings)
+
+    assert result.source == expected.replace("\n", newline)
+    assert apply_rules(result.source, settings).source == result.source
+
+
+def test_legacy_storage_with_grouped_cast_and_trailing_comma(config) -> None:
+    source = """contract Vault:
+    def amount() -> uint256: constant
+
+vault: public(Vault,)
+
+@public
+def set_vault(addr: address):
+    self.vault = (Vault)(addr)
+"""
+    settings = config(target_version="0.3.10", select=frozenset({"VY206"}))
+
+    result = apply_rules(source, settings)
+
+    expected = source.replace("contract Vault:", "interface Vault:").replace(": constant", ": view")
+    assert result.source == expected
 
 
 def test_legacy_address_interface_type_rewrites_to_imported_interface(config) -> None:
