@@ -430,7 +430,7 @@ def _legacy_public_fixed_array_declarations(source: str, mask: list[bool]):
         re.MULTILINE,
     )
     for match in pattern.finditer(source):
-        if match.group("indent") or not span_is_code(mask, match.start(), match.end()):
+        if match.group("indent") or not span_is_code(mask, match.start(), match.start("comment")):
             continue
         value_type = match.group("type").strip()
         if value_type.startswith(("Bytes", "String", "DynArray", "HashMap")):

@@ -497,7 +497,7 @@ def g() -> String[2]:
 
 def test_legacy_public_fixed_array_getter_preserves_int128_selector(config) -> None:
     source = """# @version 0.1.0b17
-coins: public(address[2])
+coins: public(address[2])  # supported coins
 balances: public(uint256[N_COINS])
 N_COINS: constant(uint256) = 2
 
@@ -509,7 +509,7 @@ def first() -> address:
 
     result = apply_rules(source, config(target_version="0.4.3"))
 
-    assert "__coins: address[2]" in result.source
+    assert "__coins: address[2]  # supported coins" in result.source
     assert "__balances: uint256[N_COINS]" in result.source
     assert "coins: public(address[2])" not in result.source
     assert "balances: public(uint256[N_COINS])" not in result.source
