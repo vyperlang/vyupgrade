@@ -252,6 +252,9 @@ def _legacy_timestamp_type_edits(context: RuleContext) -> list[TextEdit]:
         start = offsets[first_line - 1] + first_column
         end = offsets[last_line - 1] + last_column
         statement = lone_cr_as_lf(source[start:end])
+        if tokens[0].string == "struct" and tokens[1].type == tokenize.NAME:
+            # Parse inline fields without shifting their columns.
+            statement = "class " + statement[len("struct"):]
         try:
             tree = ast.parse(statement + " pass" if tokens[-1].string == ":" else statement)
         except SyntaxError:

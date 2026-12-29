@@ -657,6 +657,13 @@ def f(
     assert "return block.timestamp" in result.source
 
 
+def test_timestamp_type_in_one_line_legacy_struct(config) -> None:
+    source = "struct Record: deadline: timestamp\nrecord: Record\n"
+    result = apply_rules(source, config(source_version="0.1.0b17", target_version="0.2.1"))
+
+    assert result.source == "struct Record: deadline: uint256\nrecord: Record\n"
+
+
 def test_legacy_as_unitless_number_is_unwrapped(config) -> None:
     source = """# @version 0.2.1
 @external
