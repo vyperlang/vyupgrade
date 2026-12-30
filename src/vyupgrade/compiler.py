@@ -2855,6 +2855,9 @@ def _declared_project_environment(
         project_root=str(root),
         manifest=_content_identity(workspace_manifest),
         lockfile=_content_identity(lockfile) if locked else None,
+        member_manifest=(
+            _content_identity(pyproject) if project_compiler and not locked and selected_root != root else None
+        ),
         python_constraint=python_constraint if isinstance(python_constraint, str) else None,
         declared_sources=tuple(
             sorted(
@@ -2992,26 +2995,57 @@ def _recorded_text(identity: ContentIdentity | None) -> str | None:
     return None
 
 
+def _override_matches_project(
+    scope_name: str,
+    scope_version: str | None,
+    project_name: str | None,
+    project_version: str | None,
+) -> bool:
+    if project_name is not None and _normalized_dependency_name(scope_name) != project_name:
+        return False
+    if scope_version is None or project_version is None:
+        return True
+    try:
+        return Version(scope_version) == Version(project_version)
+    except InvalidVersion:
+        return True
+
+
 def project_compiler_specs(result: CompileResult) -> tuple[str, ...]:
     """Return unconditional Vyper specifiers that an unlocked project enforces."""
     context = result.dependency_context
     if result.compiler_authority != "project-manifest" or context is None:
         return ()
     manifest = _recorded_text(context.manifest)
-    if manifest is None:
+    member = _recorded_text(context.member_manifest) if context.member_manifest else manifest
+    if manifest is None or member is None:
         return ()
     try:
         root = tomllib.loads(manifest)
+        declaring_project = tomllib.loads(member) if context.member_manifest else root
     except tomllib.TOMLDecodeError:
         return ()
+    project_name = project_version = None
+    match declaring_project:
+        case {"project": {"name": str(name), "version": str(version)}}:
+            project_name, project_version = _normalized_dependency_name(name), version
+        case {"project": {"name": str(name)}}:
+            project_name = _normalized_dependency_name(name)
+
     match root:
         case {"tool": {"uv": {"override-dependencies": list(overrides)}}}:
             for override in overrides:
                 match override:
                     case str(requirement):
                         dependencies = [requirement]
-                    case {"dependencies": list(dependencies)}:
-                        pass
+                    case {"package": {"name": str(name)} as scope, "dependencies": list(dependencies)}:
+                        match scope:
+                            case {"version": str(version)}:
+                                scope_version = version
+                            case _:
+                                scope_version = None
+                        if not _override_matches_project(name, scope_version, project_name, project_version):
+                            continue
                     case _:
                         return ()
                 if any(

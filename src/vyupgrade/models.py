@@ -210,6 +210,7 @@ class DependencyContext:
     python_constraint: str | None = None
     declared_sources: tuple[ContentIdentity, ...] = ()
     resolved_packages: tuple[ResolvedPackage, ...] = ()
+    member_manifest: ContentIdentity | None = None
 
     def to_json_obj(self) -> dict[str, object]:
         return {

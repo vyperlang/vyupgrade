@@ -201,8 +201,8 @@ modern Python interpreter.
   a separate lock to each function. It also flags this case when the original
   compiler is unknown. Source pragmas and unconditional Vyper version
   requirements from a successful project compile narrow the possible
-  releases. A uv override for Vyper prevents the manifest requirements
-  from narrowing the compiler versions. An enforced project lock contributes
+  releases. A uv override for Vyper prevents narrowing when it applies
+  to the project that declares Vyper. An enforced project lock contributes
   all its Vyper versions, including versions for other marker environments.
   Merging separate locks changes callback behavior, so `VY090` rewrites these
   cases only with `--aggressive`.

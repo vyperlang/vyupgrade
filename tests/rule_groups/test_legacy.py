@@ -289,6 +289,14 @@ def f():
     assert "#pragma version 0.4.3" in result.source
 
 
+def test_pragma_rewrites_keep_leading_bom(config) -> None:
+    body = "@external\ndef f():\n    pass\n"
+    source = "\ufeff# @version 0.3.10\n" + body
+
+    assert apply_rules(source, config()).source == "\ufeff#pragma version 0.4.3\n" + body
+    assert apply_rules(source, config(strip_pragma=True)).source == "\ufeff" + body
+
+
 def test_pragma_does_not_report_unchanged_fix(config) -> None:
     source = """#pragma version 0.3.10
 x: uint256

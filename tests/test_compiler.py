@@ -33,16 +33,71 @@ from vyupgrade.compiler import (
     compile_target_source,
     compile_target_archive,
     materialize_target_overlay,
+    project_compiler_specs,
     resolve_import_closure,
     target_overlay,
     unavailable_validation_artifacts,
 )
 from vyupgrade.compiler_runner import _compiler_coherence_error
-from vyupgrade.models import Config, ContentIdentity, DependencyContext, FailureOrigin
+from vyupgrade.models import CompilerDeclaration, Config, ContentIdentity, DependencyContext, FailureOrigin
 from vyupgrade.versions import KNOWN_VERSIONS, parse_version
 
 
 TARGET_COMPILER_OUTPUT = '[]\n{}\n{}\n{"ast_type":"Module","body":[]}\n'
+
+
+@pytest.mark.parametrize(
+    ("member", "scope", "version", "overridden"),
+    [
+        (False, "setuptools", None, False),
+        (False, "Compile_Tables", None, True),
+        (False, "compile-tables", "0.2.0", False),
+        (True, "workspace-root", None, False),
+        (True, "compile-tables", "0.1.0.0", True),
+        (True, "compile-tables", "0.2.0", False),
+    ],
+)
+def test_scoped_vyper_override_checks_declaring_project(
+    tmp_path: Path, member: bool, scope: str, version: str | None, overridden: bool,
+) -> None:
+    declarations = (
+        '[project]\nname = "compile-tables"\nversion = "0.1.0"\n'
+        'dependencies = ["vyper==0.3.10"]\n'
+    )
+    version_field = f', version = "{version}"' if version else ""
+    overrides = (
+        "\n[tool.uv]\noverride-dependencies = [\n"
+        f'  {{package = {{name = "{scope}"{version_field}}}, dependencies = ["vyper>=0.3.0,<0.4"]}},\n'
+        "]\n"
+    )
+    root = tmp_path / "pyproject.toml"
+    selected = root
+    if member:
+        root.write_text(
+            '[project]\nname = "workspace-root"\nversion = "0.1.0"\n'
+            + overrides
+            + '\n[tool.uv.workspace]\nmembers = ["member"]\n'
+        )
+        selected = tmp_path / "member" / "pyproject.toml"
+        selected.parent.mkdir()
+        selected.write_text(declarations)
+    else:
+        root.write_text(declarations + overrides)
+    context = DependencyContext(
+        mode="project",
+        manifest=ContentIdentity(str(root), sha256(root.read_bytes()).hexdigest()),
+        member_manifest=(
+            ContentIdentity(str(selected), sha256(selected.read_bytes()).hexdigest()) if member else None
+        ),
+    )
+    result = CompileResult(
+        "passed",
+        dependency_context=context,
+        compiler_authority="project-manifest",
+        compiler_declarations=(CompilerDeclaration("project", "vyper==0.3.10", str(selected)),),
+    )
+
+    assert project_compiler_specs(result) == (() if overridden else ("==0.3.10",))
 
 
 def _compiler_process(

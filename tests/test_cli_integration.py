@@ -1072,15 +1072,16 @@ def test_real_named_lock_migration_preserves_decorator_spellings(
     source = _SHARED_LOCK_SOURCE.replace(f"@external\n{_GUARD}", f"{decorator}\n@external", 1)
     contract = tmp_path / "Locks.vy"
     contract.write_text(source, encoding="utf-8")
-    config = Config(paths=(contract,), source_version="0.3.0", select=frozenset({"VY090", "VYD026"}))
+    config = Config(paths=(contract,), source_version="0.3.0")
     request = bounded_migration_request(contract, source, config)
 
     (migration,) = prepare_migrations((request,), config).files
 
     assert migration.source_compile.status in {"passed", "degraded"}, migration.source_compile.stderr
     assert migration.source_compile.resolved_compiler == "0.3.0"
-    assert [(item.rule, item.line) for item in migration.rewrite.diagnostics] == [("VYD026", 1)]
-    assert migration.rewrite.source == source
+    assert [(item.rule, item.line) for item in migration.rewrite.diagnostics] == [("VYD026", 2)]
+    bom = "\ufeff" if source.startswith("\ufeff") else ""
+    assert migration.rewrite.source == f"{bom}#pragma version {config.target_version}\n{source[len(bom):]}"
 
 
 @pytest.mark.parametrize(
