@@ -64,9 +64,11 @@ def apply_rules(
     )
     if compiler_facts is None:
         compiler_facts = CompilerFacts(ast=config.source_ast)
+    current = source.removeprefix("\ufeff")
+    bom = "\ufeff" if current != source else ""
     rule_context = RuleContext(
-        source, config, context, path, RULE_CHANGES, original_source=source,
-        compiler_facts=compiler_facts,
+        current, config, context, path, RULE_CHANGES, original_source=current,
+        compiler_facts=compiler_facts, leading_bom=bool(bom),
     )
     if context.source_spec_unsupported():
         return _blocked_source_version_result(
@@ -81,11 +83,10 @@ def apply_rules(
             _source_newer_than_target_diagnostic(context),
         )
 
-    current = source
     if interface_wildcards is not None:
         diagnostics.extend(interface_wildcards.diagnostics)
         if rule_context.is_enabled("VY125"):
-            current = interface_wildcards.source
+            current = interface_wildcards.source.removeprefix(bom)
             fixes.extend(interface_wildcards.fixes)
             rule_context = rule_context.with_source(current, tuple(interface_wildcards.fixes))
     for rule in _runnable_rules():
@@ -96,7 +97,7 @@ def apply_rules(
 
     fixes = [fix for fix in fixes if rule_context.is_enabled(fix.rule)]
     diagnostics = [diag for diag in diagnostics if rule_context.is_enabled(diag.rule)]
-    return RewriteResult(current, fixes, diagnostics)
+    return RewriteResult(bom + current, fixes, diagnostics)
 
 
 def _runnable_rules() -> Iterator[RuleRunner]:

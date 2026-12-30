@@ -11,7 +11,7 @@ from .source import code_mask, line_starts_in_code, lone_cr_as_lf
 
 
 PRAGMA_RE = re.compile(
-    r"^(?P<indent>[ \t]*)#[ \t]*(?:@version|pragma[ \t]+version)[ \t]+"
+    r"(?:^|(?<=\A\ufeff))(?P<indent>[ \t]*)#[ \t]*(?:@version|pragma[ \t]+version)[ \t]+"
     r"(?P<spec>[^\r\n]*?)[ \t]*(?P<eol>\r?\n|$)",
     re.MULTILINE,
 )

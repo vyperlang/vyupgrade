@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from .compiler import ImportClosure
+    from .versions import VyperVersion
 
 
 FailureOrigin = Literal[
@@ -209,6 +210,7 @@ class DependencyContext:
     python_constraint: str | None = None
     declared_sources: tuple[ContentIdentity, ...] = ()
     resolved_packages: tuple[ResolvedPackage, ...] = ()
+    member_manifest: ContentIdentity | None = None
 
     def to_json_obj(self) -> dict[str, object]:
         return {
@@ -418,14 +420,34 @@ class CompilerFacts:
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    resolved_compiler_version: VyperVersion | None = None
+    compiler_authority: CompilerAuthority | None = None
+    project_compiler_specs: tuple[str, ...] = ()
+    locked_compiler_versions: frozenset[VyperVersion] = frozenset()
 
     @classmethod
-    def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
+    def from_artifacts(
+        cls,
+        artifacts: dict[str, object] | None,
+        *,
+        resolved_compiler_version: VyperVersion | None = None,
+        compiler_authority: CompilerAuthority | None = None,
+        project_compiler_specs: tuple[str, ...] = (),
+        locked_compiler_versions: frozenset[VyperVersion] = frozenset(),
+    ) -> CompilerFacts:
         def output(name: str) -> dict[str, Any] | None:
             value = artifacts.get(name) if artifacts else None
             return value if isinstance(value, dict) else None
 
-        return cls(output("ast"), output("annotated_ast"), output("external_calls_v1"))
+        return cls(
+            ast=output("ast"),
+            annotated_ast=output("annotated_ast"),
+            external_calls=output("external_calls_v1"),
+            resolved_compiler_version=resolved_compiler_version,
+            compiler_authority=compiler_authority,
+            project_compiler_specs=project_compiler_specs,
+            locked_compiler_versions=locked_compiler_versions,
+        )
 
 
 @dataclass

@@ -138,7 +138,7 @@ modern Python interpreter.
 
 - Module syntax and imports added: no-op for new opt-in syntax. Module import
   rewrites and diagnostics are otherwise covered by `VY120` and `VYD015`.
-- Named reentrancy locks removed: `VY090` and `VYD002`.
+- Named reentrancy locks removed: `VY090`, `VYD002`, and `VYD026`.
 - `enum` declarations replaced by `flag`: `VY030`.
 - Loop variables require type annotations: `VY070`.
 - Struct instantiation uses keyword arguments: `VY060`.
@@ -195,10 +195,17 @@ modern Python interpreter.
 - Constructor visibility changed to `@deploy`: `VY002` removes invalid
   constructor visibility decorators and inserts `@deploy`.
 - Named reentrancy locks removed. `VY090` preserves the guard on internal
-  and external functions and removes its name. A contract with one lock name
-  keeps its behavior. `VYD002` flags multiple distinct lock names, because
-  merging them into the global lock makes calls between functions with
-  different locks revert. With `--aggressive`, `VY090` rewrites them too.
+  and external functions and removes its name. `VYD002` flags multiple distinct
+  lock names. `VYD026` flags one lock name on multiple functions when the
+  source can have been built with Vyper 0.2.15, 0.2.16, or 0.3.0, which assign
+  a separate lock to each function. It also flags this case when the original
+  compiler is unknown. Source pragmas and unconditional Vyper version
+  requirements from a successful project compile narrow the possible
+  releases. A uv override for Vyper prevents narrowing when it applies
+  to the project that declares Vyper. An enforced project lock contributes
+  all its Vyper versions, including versions for other marker environments.
+  Merging separate locks changes callback behavior, so `VY090` rewrites these
+  cases only with `--aggressive`.
 - Storage arrays bounded by `max_value(uint256)` or the max-uint256 literal:
   `VYD020` flags the storage addressing and index-bound changes. With
   `--aggressive`, `VY091` converts the declaration to `HashMap[uint256, T]`.
@@ -581,7 +588,7 @@ modern Python interpreter.
   `create_minimal_proxy_to()`. Review differences in child bytecode and
   returndata before opting in to `VY208` (`VYD021`).
 - `@nonreentrant` added: no-op for beta targets. Later reentrancy syntax
-  migrations are covered by `VY090`, `VY210`, and `VYD002`.
+  migrations are covered by `VY090`, `VY210`, `VYD002`, and `VYD026`.
 
 ### v0.1.0-beta.8
 

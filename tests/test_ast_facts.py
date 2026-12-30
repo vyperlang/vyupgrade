@@ -68,6 +68,20 @@ def test_compiler_source_resolves_byte_columns_on_each_endpoint():
     )
 
 
+def test_compiler_source_maps_a_detached_bom_without_changing_the_compiler_digest():
+    source = "first\r\nsecond\n"
+    compiler_view = "\ufeff" + source
+    compiler = CompilerSource(source, leading_bom=True)
+
+    assert compiler.matches_digest(compiler_source_sha256(compiler_view))
+    assert not compiler.matches_digest(compiler_source_sha256(source))
+    assert compiler.original_offset(0) is None
+    assert compiler.span({"src": "1:5:0"}, source_id=0) == SourceSpan(0, 5, 0)
+    assert compiler.span({"src": "7:6:0"}, source_id=0) == SourceSpan(7, 6, 0)
+    first = {"src": "3:5:0", "lineno": 1, "col_offset": 3, "end_lineno": 1, "end_col_offset": 8}
+    assert compiler.span(first, source_id=0, byte_columns=True) == SourceSpan(0, 5, 0)
+
+
 @pytest.mark.parametrize(
     "positions",
     [

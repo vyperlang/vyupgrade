@@ -53,6 +53,7 @@ class RuleContext:
     original_source: str | None = None
     compiler_facts: CompilerFacts = field(default_factory=CompilerFacts)
     prior_fixes: tuple[Fix, ...] = ()
+    leading_bom: bool = False
 
     @cached_property
     def code_mask(self) -> list[bool]:

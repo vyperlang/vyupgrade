@@ -97,9 +97,10 @@ def test_multiline_error_names_preserve_grouping_comments_and_literals(config):
     assert _migrate(config, result.source, output).fixes == []
 
 
-def test_same_line_multibyte_columns_before_and_inside_error(config):
+@pytest.mark.parametrize("bom", ["", "\ufeff"])
+def test_same_line_multibyte_columns_before_and_inside_error(config, bom: str):
     call = "Problem(\uff56, \uff56 + 1)"
-    source = (
+    source = bom + (
         "#pragma version 0.5.0b1\n# 🐍\n@external\ndef f(v: uint256):\n"
         "    assert \uff56 == 0, " + call + "\n"
     )

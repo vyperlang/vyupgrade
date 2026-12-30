@@ -999,6 +999,7 @@ def _validation_import_sources(
         return resolved
 
     imports: list[_ResolvedValidationImport] = []
+    source = source.removeprefix("\ufeff")
     mask = code_mask(source)
     code_source = "".join(
         char if is_code or char in "\r\n" else " "
@@ -1821,6 +1822,7 @@ def _target_compile_config(source: str, config: Config) -> Config:
 
 
 def _uses_decimal(source: str) -> bool:
+    source = source.removeprefix("\ufeff")
     if re.search(r"\bdecimal\b", source):
         return True
     return bool(
@@ -2855,6 +2857,9 @@ def _declared_project_environment(
         project_root=str(root),
         manifest=_content_identity(workspace_manifest),
         lockfile=_content_identity(lockfile) if locked else None,
+        member_manifest=(
+            _content_identity(pyproject) if project_compiler and not locked and selected_root != root else None
+        ),
         python_constraint=python_constraint if isinstance(python_constraint, str) else None,
         declared_sources=tuple(
             sorted(
@@ -2978,6 +2983,117 @@ def _project_data(pyproject: Path) -> dict[str, object]:
         return tomllib.loads(pyproject.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return {}
+
+
+def _recorded_text(identity: ContentIdentity | None) -> str | None:
+    if identity is None:
+        return None
+    try:
+        content = Path(identity.path).read_bytes()
+        if hashlib.sha256(content).hexdigest() == identity.sha256:
+            return content.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
+
+
+def _override_matches_project(
+    scope_name: str,
+    scope_version: str | None,
+    project_name: str | None,
+    project_version: str | None,
+) -> bool:
+    if project_name is not None and _normalized_dependency_name(scope_name) != project_name:
+        return False
+    if scope_version is None or project_version is None:
+        return True
+    try:
+        return Version(scope_version) == Version(project_version)
+    except InvalidVersion:
+        return True
+
+
+def project_compiler_specs(result: CompileResult) -> tuple[str, ...]:
+    """Return unconditional Vyper specifiers that an unlocked project enforces."""
+    context = result.dependency_context
+    if result.compiler_authority != "project-manifest" or context is None:
+        return ()
+    manifest = _recorded_text(context.manifest)
+    member = _recorded_text(context.member_manifest) if context.member_manifest else manifest
+    if manifest is None or member is None:
+        return ()
+    try:
+        root = tomllib.loads(manifest)
+        declaring_project = tomllib.loads(member) if context.member_manifest else root
+    except tomllib.TOMLDecodeError:
+        return ()
+    project_name = project_version = None
+    match declaring_project:
+        case {"project": {"name": str(name), "version": str(version)}}:
+            project_name, project_version = _normalized_dependency_name(name), version
+        case {"project": {"name": str(name)}}:
+            project_name = _normalized_dependency_name(name)
+
+    match root:
+        case {"tool": {"uv": {"override-dependencies": list(overrides)}}}:
+            for override in overrides:
+                match override:
+                    case str(requirement):
+                        dependencies = [requirement]
+                    case {"package": {"name": str(name)} as scope, "dependencies": list(dependencies)}:
+                        match scope:
+                            case {"version": str(version)}:
+                                scope_version = version
+                            case _:
+                                scope_version = None
+                        if not _override_matches_project(name, scope_version, project_name, project_version):
+                            continue
+                    case _:
+                        return ()
+                if any(
+                    _dependency_name(requirement) == "vyper"
+                    for requirement in dependencies
+                    if isinstance(requirement, str)
+                ):
+                    return ()
+    requirements = (
+        Requirement(declaration.value)
+        for declaration in result.compiler_declarations
+        if declaration.kind == "project"
+    )
+    return tuple(
+        str(requirement.specifier) for requirement in requirements
+        if requirement.marker is None and requirement.specifier
+    )
+
+
+def locked_vyper_versions(lockfile: ContentIdentity | None) -> frozenset[VyperVersion]:
+    """Return all Vyper versions in the recorded lock, or an empty set if unverified."""
+    text = _recorded_text(lockfile)
+    if text is None:
+        return frozenset()
+    try:
+        match tomllib.loads(text):
+            case {"package": list(packages)}:
+                pass
+            case _:
+                return frozenset()
+    except tomllib.TOMLDecodeError:
+        return frozenset()
+
+    versions: set[VyperVersion] = set()
+    for package in packages:
+        match package:
+            case {"name": str(name)} if _normalized_dependency_name(name) != "vyper":
+                continue
+            case {"name": str(), "version": str(version)}:
+                try:
+                    versions.add(Version(Version(version).public))
+                except InvalidVersion:
+                    return frozenset()
+            case _:
+                return frozenset()
+    return frozenset(versions)
 
 
 def _declared_local_source_paths(

@@ -17,9 +17,12 @@ class InterfaceSplitResult:
 
 
 def split_interfaces_to_vyi(source: str, path: Path) -> InterfaceSplitResult:
+    original = source
+    source = source.removeprefix("\ufeff")
+    bom = "\ufeff" if source != original else ""
     blocks = _top_level_interface_blocks(source)
     if not blocks:
-        return InterfaceSplitResult(source, (), ())
+        return InterfaceSplitResult(original, (), ())
 
     edits: list[TextEdit] = []
     generated: list[GeneratedFile] = []
@@ -48,7 +51,7 @@ def split_interfaces_to_vyi(source: str, path: Path) -> InterfaceSplitResult:
     if import_lines:
         rewritten = _insert_imports(rewritten, import_lines)
     rewritten = _collapse_blank_lines(rewritten)
-    return InterfaceSplitResult(rewritten, tuple(generated), tuple(fixes))
+    return InterfaceSplitResult(bom + rewritten, tuple(generated), tuple(fixes))
 
 
 def _collapse_blank_lines(source: str) -> str:

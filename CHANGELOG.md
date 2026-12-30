@@ -22,7 +22,9 @@
   and reject changes to those inputs during the write.
 - Merging multiple distinct named reentrancy locks into the global lock
   (`VY090`) now requires `--aggressive`; by default `VYD002` reports them and
-  the decorators are left unchanged. A single lock name is still rewritten.
+  the decorators are left unchanged. `VYD026` reports a single key used by
+  multiple functions if the original compiler could be Vyper 0.2.15, 0.2.16,
+  or 0.3.0. Merging those per-function locks also requires `--aggressive`.
 - Stop reporting `VYD003` for the argument of an interface cast such as
   `ERC20(token).decimals()`, whose call mutability is already resolved.
 - Preserve the legacy `create_from_blueprint` offset when comments, strings,

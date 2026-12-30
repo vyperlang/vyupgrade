@@ -154,7 +154,7 @@ def _runtime_string_literals(rule_context: RuleContext) -> dict[tuple[int, int],
         root = root_ast(source_ast)
     except TypeError:
         return {}
-    coordinates = CompilerSource(rule_context.source)
+    coordinates = CompilerSource(rule_context.source, leading_bom=rule_context.leading_bom)
     root_span = node_span(root)
     source_id = root_span.source_id if root_span is not None else 0
     fields = {"Return": "value", "Raise": "exc", "Assert": "msg"}

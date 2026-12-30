@@ -171,7 +171,7 @@ def proven_call_keywords(context: RuleContext) -> tuple[str, list[Fix], set[str]
         or context.original_source is None
     ):
         return None
-    source = CompilerSource(context.original_source)
+    source = CompilerSource(context.original_source, leading_bom=context.leading_bom)
     if not source.matches_digest(evidence.get("source_sha256sum")):
         return None
     external = _sites(evidence.get("calls"))

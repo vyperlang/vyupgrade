@@ -638,6 +638,15 @@ def test_multiple_named_reentrancy_locks_are_merged_with_aggressive(config) -> N
     assert "@nonreentrant\n@external\ndef g" in result.source
 
 
+def test_same_named_lock_is_kept_when_source_compiler_is_unknown(config) -> None:
+    source = MULTI_LOCK_SOURCE.split("\n", 1)[1].replace('@nonreentrant("b")', '@nonreentrant("a")')
+
+    result = apply_rules(source, config(select=frozenset({"VY090", "VYD026"})))
+
+    assert result.source == source
+    assert [diag.rule for diag in result.diagnostics] == ["VYD026"]
+
+
 def test_nonreentrant_rewrite_ignores_non_code_text(config) -> None:
     source = '''# @version 0.3.10
 """
