@@ -774,33 +774,44 @@ def _function_header_colon(line: str) -> int | None:
     return None
 
 
+def _is_member_name(words: list[str], index: int) -> bool:
+    left, right = index - 1, index + 1
+    if left >= 0 and words[left] in {".", "def"}:
+        return True
+    # Struct constructor keys may be grouped, e.g. Pair({(ERC20): target}).
+    while left >= 0 and right < len(words) and words[left] == "(" and words[right] == ")":
+        left -= 1
+        right += 1
+    return (
+        right < len(words)
+        and words[right] in {":", "="}
+        and (left < 0 or words[left] in {"(", "{", ","})
+    )
+
+
 def _interface_type_edits(source: str, old: str, new: str) -> list[TextEdit]:
     offsets = _line_offsets(source)
     edits: list[TextEdit] = []
     in_members = False
     for statement in logical_statement_tokens(source):
-        top_level = statement[0].start[1] == 0
-        if top_level:
+        words = [token.string for token in statement]
+        body_start = 0
+        if statement[0].start[1] == 0:
             in_members = (
-                len(statement) >= 3
-                and statement[0].string in {"struct", "enum", "flag"}
+                words[0] in {"struct", "event", "enum", "flag"}
+                and len(statement) >= 3
                 and statement[1].type == tokenize.NAME
-                and statement[2].string == ":"
+                and ":" in words
             )
+            if in_members:
+                body_start = words.index(":") + 1
         member = None
         if in_members:
-            # The first member may be on the same line as the header.
-            body = statement[3:] if top_level else statement
-            member = next((t for t in body if t.type == tokenize.NAME), None)
+            member = next((t for t in statement[body_start:] if t.type == tokenize.NAME), None)
         for i, token in enumerate(statement):
             if token.type != tokenize.NAME or token.string != old or token is member:
                 continue
-            previous = statement[i - 1].string if i else ""
-            if previous in {".", "def"}:
-                continue
-            # Field and parameter names, including struct constructor keys.
-            following = statement[i + 1].string if i + 1 < len(statement) else ""
-            if previous in {"", "(", "{", ","} and following in {":", "="}:
+            if _is_member_name(words, i):
                 continue
             row, column = token.start
             start = offsets[row - 1] + column

@@ -153,6 +153,35 @@ def probe(target: address) -> uint256:
     ).replace("token: ERC20", "token: IERC20")
 
 
+def test_interface_rename_preserves_grouped_members_in_default_migration(config) -> None:
+    source = """# @version 0.3.10
+from vyper.interfaces import ERC20
+
+struct Pair:
+    ERC20: address
+
+enum Standard():
+    ERC20
+    Other
+
+event Notice: ERC20: address
+
+@external
+@view
+def probe(target: address) -> ERC20:
+    pair: Pair = Pair({(ERC20): target})
+    kind: Standard = Standard.ERC20
+    return ERC20(pair.ERC20)
+"""
+
+    result = apply_rules(source, config(target_version="0.4.3"))
+
+    assert "    ERC20\n" in result.source
+    assert "event Notice: ERC20: address" in result.source
+    assert "(ERC20): target" in result.source
+    assert "return IERC20(pair.ERC20)" in result.source
+
+
 def test_interface_imports_ignore_documented_implements_declarations(config) -> None:
     source = '''# @version 0.3.10
 """
