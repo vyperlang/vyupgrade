@@ -30,6 +30,10 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
+from ..versions import VyperVersion, known_versions_satisfying
+
+
+_PER_FUNCTION_LOCK_VERSIONS = tuple(VyperVersion(version) for version in ("0.2.15", "0.2.16", "0.3.0"))
 
 
 def _constructor_deploy(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -907,6 +911,21 @@ def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], l
     return apply_edits(source, edits), fixes, diagnostics
 
 
+def _possible_per_function_lock_versions(context: RuleContext) -> tuple[VyperVersion, ...]:
+    compiler = context.compiler_facts.compiler_version
+    authority = context.compiler_facts.compiler_authority
+    source_spec = context.migration.source_spec
+    if compiler is not None and authority in {"project-lock", "explicit-executable"}:
+        possible = {compiler}
+    elif source_spec is None:
+        return _PER_FUNCTION_LOCK_VERSIONS
+    else:
+        possible = set(known_versions_satisfying(source_spec))
+        if compiler is not None:
+            possible.add(compiler)
+    return tuple(version for version in _PER_FUNCTION_LOCK_VERSIONS if version in possible)
+
+
 def _nonreentrant(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -935,6 +954,27 @@ def _nonreentrant(
         )
     if len(locks) > 1 and not rule_context.config.aggressive:
         return source, fixes, diagnostics
+    if (
+        len(locks) == 1
+        and len(matches) > 1
+        and (versions := _possible_per_function_lock_versions(rule_context))
+    ):
+        if rule_context.is_enabled("VYD026"):
+            key, = locks
+            releases = ", ".join(map(str, versions))
+            diagnostics.append(
+                Diagnostic(
+                    "VYD026",
+                    line_number(source, matches[0].start()),
+                    f"named reentrancy lock {key!r} is used by multiple functions. "
+                    f"The source may have been built with Vyper {releases}, which gives each "
+                    "function its own lock. Merging them changes callback behavior. "
+                    "If another release built the source, use an exact pragma, --source-version "
+                    "or a project lock. Use --aggressive to apply VY090",
+                )
+            )
+        if not rule_context.config.aggressive:
+            return source, fixes, diagnostics
     if not rule_context.is_enabled("VY090"):
         return source, fixes, diagnostics
     diagnostics.extend(
@@ -993,6 +1033,7 @@ POST_NUMERIC_RULES = (
         changes=(
             crossing("VY090", (0, 4, 0)),
             crossing("VYD002", (0, 4, 0)),
+            crossing("VYD026", (0, 4, 0)),
         ),
     ),
 )

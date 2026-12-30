@@ -23,6 +23,7 @@ from vyupgrade.compiler import (
     compile_target_source,
     unavailable_validation_artifacts,
 )
+from vyupgrade.engine import bounded_migration_request, prepare_migrations
 from vyupgrade.models import Config, package_set_sha256
 
 
@@ -981,6 +982,65 @@ def value() -> uint256:
     assert file["validation"]["method_ids_equal"] is True
     assert file["validation"]["storage_layout_equal"] is True
     assert json.loads(second_report.read_text())["files"][0]["changed"] is False
+
+
+@pytest.mark.parametrize(
+    ("spec", "locked", "second_key", "aggressive", "warning", "rewrites"),
+    [
+        ("0.2.14", False, "guard", False, None, True),
+        ("0.2.15", False, "guard", False, "VYD026", False),
+        ("0.2.16", False, "guard", False, "VYD026", False),
+        ("0.3.0", False, "guard", False, "VYD026", False),
+        ("0.3.1", False, "guard", False, None, True),
+        ("0.2.16", False, None, False, None, True),
+        ("0.2.16", False, "other", False, "VYD002", False),
+        ("0.2.16", False, "guard", True, "VYD026", True),
+        ("^0.3.0", False, "guard", False, "VYD026", False),
+        ("^0.3.0", True, "guard", False, None, True),
+        ("^0.3.1", False, "guard", False, None, True),
+    ],
+)
+def test_real_named_lock_migration(
+    tmp_path: Path,
+    spec: str,
+    locked: bool,
+    second_key: str | None,
+    aggressive: bool,
+    warning: str | None,
+    rewrites: bool,
+) -> None:
+    if locked:
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "contracts"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\ndependencies = ["vyper==0.3.10"]\n'
+        )
+        subprocess.run([find_uv_bin(), "lock", "--project", str(tmp_path)], check=True)
+    contract = tmp_path / "Locks.vy"
+    source = f'# @version {spec}\n@external\n@nonreentrant("guard")\ndef f():\n    pass\n'
+    if second_key is not None:
+        source += f'\n@internal\n@nonreentrant("{second_key}")\ndef g():\n    pass\n'
+    contract.write_text(source)
+    config = Config(
+        paths=(contract,),
+        select=frozenset({"VY090", "VYD002", "VYD026"}),
+        aggressive=aggressive,
+    )
+
+    request = bounded_migration_request(contract, source, config)
+    (migration,) = prepare_migrations((request,), config).files
+
+    assert migration.source_compile.status in {"passed", "degraded"}
+    assert migration.source_compile.resolved_compiler == ("0.3.10" if spec.startswith("^") else spec)
+    if locked:
+        assert migration.source_compile.compiler_authority == "project-lock"
+    lock_warnings = [diag for diag in migration.rewrite.diagnostics if diag.rule != "VY090"]
+    assert [diag.rule for diag in lock_warnings] == ([warning] if warning else [])
+    expected = source.replace('@nonreentrant("guard")', "@nonreentrant") if rewrites else source
+    assert migration.rewrite.source == expected
+    if warning == "VYD026":
+        assert lock_warnings[0].line == 3
+        assert "guard" in lock_warnings[0].message
+        assert spec.removeprefix("^") in lock_warnings[0].message
 
 
 # Vyper < 0.3.1 runs the compiler adapter under Python 3.8 and imports
