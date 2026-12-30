@@ -774,6 +774,28 @@ def _function_header_colon(line: str) -> int | None:
     return None
 
 
+def _interface_type_edits(source: str, old: str, new: str) -> list[TextEdit]:
+    offsets = _line_offsets(source)
+    edits: list[TextEdit] = []
+    for statement in logical_statement_tokens(source):
+        if len(statement) == 1:  # enum or flag member
+            continue
+        for i, token in enumerate(statement):
+            if token.type != tokenize.NAME or token.string != old:
+                continue
+            previous = statement[i - 1].string if i else ""
+            if previous in {".", "def"}:
+                continue
+            # Field and parameter names, including struct constructor keys.
+            following = statement[i + 1].string if i + 1 < len(statement) else ""
+            if previous in {"", "(", "{", ","} and following in {":", "="}:
+                continue
+            row, column = token.start
+            start = offsets[row - 1] + column
+            edits.append(TextEdit(start, start + len(old), new))
+    return edits
+
+
 def _interface_imports(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -858,7 +880,7 @@ def _interface_imports(
 
     current = "".join(lines) if changed else source
     for old, new in requested_rewrites.items():
-        next_source, edits = replace_identifier(current, old, new)
+        edits = _interface_type_edits(current, old, new)
         for edit in edits:
             fixes.append(
                 Fix(
@@ -869,7 +891,7 @@ def _interface_imports(
                     new,
                 )
             )
-        current = next_source
+        current = apply_edits(current, edits)
     return current, fixes, diagnostics
 
 

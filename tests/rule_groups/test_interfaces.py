@@ -105,27 +105,35 @@ asset: public(ERC4626)
     assert "asset: public(IERC4626)" in result.source
 
 
-def test_interface_import_rename_preserves_method_names(config) -> None:
+def test_interface_import_rename_preserves_member_names(config) -> None:
     source = """# @version 0.3.10
 from vyper.interfaces import ERC20
 
 interface Remote:
     def ERC20() -> uint256: view
 
+struct Pair:
+    ERC20: address
+
+enum Standard:
+    ERC20
+    Other
+
 token: ERC20
 
 @external
 @view
 def probe(target: address) -> uint256:
-    return Remote(target).ERC20()
+    pair: Pair = Pair({ERC20: target})
+    kind: Standard = Standard.ERC20
+    return Remote(pair.ERC20).ERC20()
 """
 
     result = apply_rules(source, config(select=frozenset({"VY020"})))
 
-    assert "from ethereum.ercs import IERC20" in result.source
-    assert "token: IERC20" in result.source
-    assert "def ERC20() -> uint256: view" in result.source
-    assert "Remote(target).ERC20()" in result.source
+    assert result.source == source.replace(
+        "from vyper.interfaces import ERC20", "from ethereum.ercs import IERC20"
+    ).replace("token: ERC20", "token: IERC20")
 
 
 def test_interface_imports_ignore_documented_implements_declarations(config) -> None:
@@ -527,9 +535,16 @@ def __init__():
     assert any(fix.rule == "VY014" for fix in result.fixes)
 
 
-def test_snekmate_create2_address_import_renamed(config) -> None:
-    source = """# @version 0.4.0
-from snekmate.utils import create2_address
+@pytest.mark.parametrize(
+    "module_import",
+    [
+        "from snekmate.utils import create2_address",
+        "import snekmate.utils.create2_address as create2_address",
+    ],
+)
+def test_snekmate_create2_address_import_renamed(config, module_import: str) -> None:
+    source = f"""# @version 0.4.0
+{module_import}
 
 @external
 def f(salt: bytes32, init_hash: bytes32, factory: address) -> address:
@@ -538,7 +553,7 @@ def f(salt: bytes32, init_hash: bytes32, factory: address) -> address:
 
     result = apply_rules(source, config())
 
-    assert "from snekmate.utils import create2" in result.source
+    assert module_import.replace("create2_address", "create2") + "\n" in result.source
     assert "create2._compute_create2_address(salt, init_hash, factory)" in result.source
     assert any(fix.rule == "VY018" for fix in result.fixes)
 
