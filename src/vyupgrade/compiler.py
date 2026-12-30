@@ -999,6 +999,7 @@ def _validation_import_sources(
         return resolved
 
     imports: list[_ResolvedValidationImport] = []
+    source = source.removeprefix("\ufeff")
     mask = code_mask(source)
     code_source = "".join(
         char if is_code or char in "\r\n" else " "
@@ -1821,6 +1822,7 @@ def _target_compile_config(source: str, config: Config) -> Config:
 
 
 def _uses_decimal(source: str) -> bool:
+    source = source.removeprefix("\ufeff")
     if re.search(r"\bdecimal\b", source):
         return True
     return bool(

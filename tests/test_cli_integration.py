@@ -21,6 +21,7 @@ from vyupgrade.compiler import (
     compare_artifacts,
     compile_source_file,
     compile_target_source,
+    resolve_import_closure,
     unavailable_validation_artifacts,
 )
 from vyupgrade.engine import (
@@ -1130,6 +1131,59 @@ def test_real_migration_keeps_bom_at_start_across_rules(
     target = compile_target_source(contract, migration.rewrite.source, config)
     assert target.status == "passed", target.stderr
     assert apply_rules(migration.rewrite.source, config).source == migration.rewrite.source
+
+
+@pytest.mark.parametrize("split_interface", [False, True], ids=["strip-pragma", "split-interface"])
+def test_real_migration_resolves_bom_prefixed_local_import_on_rerun(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, split_interface: bool,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    contract = project / "Entry.vy"
+    if split_interface:
+        dependency = project / "lib.vyi"
+        source = "interface lib:\n    def f() -> uint256: view\n"
+    else:
+        dependency = project / "lib.vy"
+        dependency.write_text("VALUE: constant(uint256) = 1\n")
+        source = "#pragma version 0.4.3\nimport lib\n"
+    contract.write_text("\ufeff" + source)
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "result.json"
+    args = [str(contract), "--write", "--strip-pragma", "--report-json", str(report)]
+    if split_interface:
+        args.append("--split-interfaces")
+
+    assert main(args) == 0
+    written = contract.read_bytes()
+    assert written.decode("utf-8").startswith("\ufeffimport lib\n")
+    assert main(args) == 0
+    assert contract.read_bytes() == written
+
+    snapshot = resolve_import_closure({contract: written.decode("utf-8")})
+    assert snapshot.contents == {contract: written, dependency: dependency.read_bytes()}
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    for side in ("source", "target"):
+        assert validation[f"{side}_compile"] == "passed"
+        assert validation[f"{side}_attestation"]["validated_source_set"] == [{
+            "path": str(contract),
+            "sha256": hashlib.sha256(written).hexdigest(),
+        }]
+
+
+def test_real_migration_enables_decimals_for_bom_prefixed_math_import(tmp_path: Path) -> None:
+    contract = tmp_path / "Entry.vy"
+    body = "@external\ndef f(x: uint256) -> uint256:\n    return isqrt(x)\n"
+    contract.write_text("\ufeff#pragma version 0.4.3\n" + body)
+    report = tmp_path / "result.json"
+
+    assert main([
+        str(contract), "--write", "--strip-pragma", "--target-version", "0.5.0a1",
+        "--report-json", str(report),
+    ]) == 0
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    assert validation["source_compile"] == validation["target_compile"] == "passed"
+    assert contract.read_text() == "\ufeffimport math\n" + body.replace("isqrt", "math.isqrt")
 
 
 @pytest.mark.parametrize(
