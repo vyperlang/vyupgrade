@@ -105,26 +105,31 @@ asset: public(ERC4626)
     assert "asset: public(IERC4626)" in result.source
 
 
-def test_interface_import_rename_preserves_member_names(config) -> None:
-    source = """# @version 0.3.10
+@pytest.mark.parametrize(
+    ("pair", "standard"),
+    [
+        ("struct Pair:\n    ERC20: address", "enum Standard:\n    ERC20"),
+        ("struct Pair:\n    (ERC20): address", "enum Standard:\n    (ERC20)"),
+        ("struct Pair: ERC20: address", "enum Standard: ERC20"),
+    ],
+)
+def test_interface_import_rename_preserves_member_names(config, pair: str, standard: str) -> None:
+    source = f"""# @version 0.3.10
 from vyper.interfaces import ERC20
 
 interface Remote:
     def ERC20() -> uint256: view
 
-struct Pair:
-    ERC20: address
+{pair}
 
-enum Standard:
-    ERC20
-    Other
+{standard}
 
 token: ERC20
 
 @external
 @view
 def probe(target: address) -> uint256:
-    pair: Pair = Pair({ERC20: target})
+    pair: Pair = Pair({{ERC20: target}})
     kind: Standard = Standard.ERC20
     return Remote(pair.ERC20).ERC20()
 """

@@ -777,11 +777,18 @@ def _function_header_colon(line: str) -> int | None:
 def _interface_type_edits(source: str, old: str, new: str) -> list[TextEdit]:
     offsets = _line_offsets(source)
     edits: list[TextEdit] = []
+    in_members = False
     for statement in logical_statement_tokens(source):
-        if len(statement) == 1:  # enum or flag member
-            continue
+        top_level = statement[0].start[1] == 0
+        if top_level:
+            in_members = statement[0].string in {"struct", "enum", "flag"}
+        member = None
+        if in_members:
+            # The first member may be on the same line as the header.
+            body = statement[3:] if top_level else statement
+            member = next((t for t in body if t.type == tokenize.NAME), None)
         for i, token in enumerate(statement):
-            if token.type != tokenize.NAME or token.string != old:
+            if token.type != tokenize.NAME or token.string != old or token is member:
                 continue
             previous = statement[i - 1].string if i else ""
             if previous in {".", "def"}:
