@@ -121,7 +121,7 @@ def _rewrite_positional_custom_errors(
     root = output.get("ast")
     if not isinstance(root, dict) or root.get("ast_type") != "Module":
         return source, [], []
-    compiler_source = CompilerSource(source)
+    compiler_source = CompilerSource(source, leading_bom=context.leading_bom)
     if not compiler_source.matches_digest(root.get("source_sha256sum")):
         return source, [], []
     imports = output.get("imports", [])

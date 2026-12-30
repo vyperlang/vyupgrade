@@ -65,8 +65,7 @@ def _pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]
         first_newline = re.search(r"\r\n|[\r\n]", source)
         newline = first_newline[0] if first_newline else "\n"
         pragma = f"#pragma version {config.target_version}"
-        start = 1 if source.startswith("\ufeff") else 0
-        edits.append(TextEdit(start, start, pragma + newline))
+        edits.append(TextEdit(0, 0, pragma + newline))
         fixes.append(Fix("VY001", 1, "added version pragma", "", pragma))
     return apply_edits(source, edits), fixes, []
 
@@ -155,7 +154,7 @@ def _runtime_string_literals(rule_context: RuleContext) -> dict[tuple[int, int],
         root = root_ast(source_ast)
     except TypeError:
         return {}
-    coordinates = CompilerSource(rule_context.source)
+    coordinates = CompilerSource(rule_context.source, leading_bom=rule_context.leading_bom)
     root_span = node_span(root)
     source_id = root_span.source_id if root_span is not None else 0
     fields = {"Return": "value", "Raise": "exc", "Assert": "msg"}

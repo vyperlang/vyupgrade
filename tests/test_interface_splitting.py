@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from vyupgrade.interfaces import split_interfaces_to_vyi
 
 
-def test_split_interface_import_follows_module_docstring(tmp_path: Path) -> None:
-    source = '''#pragma version 0.4.3
+@pytest.mark.parametrize("bom", ["", "\ufeff"])
+def test_split_interface_import_follows_module_docstring(tmp_path: Path, bom: str) -> None:
+    source = bom + '''#pragma version 0.4.3
 """
 @title Example
 """
@@ -22,7 +25,7 @@ def f(token: Token, owner: address) -> uint256:
     result = split_interfaces_to_vyi(source, tmp_path / "Main.vy")
 
     assert result.source.startswith(
-        '''#pragma version 0.4.3
+        bom + '''#pragma version 0.4.3
 """
 @title Example
 """

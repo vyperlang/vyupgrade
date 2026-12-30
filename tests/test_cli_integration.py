@@ -30,6 +30,7 @@ from vyupgrade.engine import (
     prepare_migrations,
 )
 from vyupgrade.models import Config, package_set_sha256
+from vyupgrade.rules import apply_rules
 
 
 def _tree_sha256(root: Path) -> str:
@@ -1066,22 +1067,69 @@ def test_real_named_lock_migration(
     ["\ufeff" + _GUARD, "@\\\n    " + _GUARD[1:]],
     ids=["utf8-bom", "continued-at-sign"],
 )
+@pytest.mark.parametrize("selected", [False, True], ids=["default-rules", "selected-rules"])
 def test_real_named_lock_migration_preserves_decorator_spellings(
-    tmp_path: Path, decorator: str,
+    tmp_path: Path, decorator: str, selected: bool,
 ) -> None:
     source = _SHARED_LOCK_SOURCE.replace(f"@external\n{_GUARD}", f"{decorator}\n@external", 1)
     contract = tmp_path / "Locks.vy"
     contract.write_text(source, encoding="utf-8")
-    config = Config(paths=(contract,), source_version="0.3.0")
+    config = Config(
+        paths=(contract,), source_version="0.3.0",
+        select=frozenset({"VY090", "VYD026"}) if selected else frozenset(),
+    )
     request = bounded_migration_request(contract, source, config)
 
     (migration,) = prepare_migrations((request,), config).files
 
     assert migration.source_compile.status in {"passed", "degraded"}, migration.source_compile.stderr
     assert migration.source_compile.resolved_compiler == "0.3.0"
-    assert [(item.rule, item.line) for item in migration.rewrite.diagnostics] == [("VYD026", 2)]
+    assert [(item.rule, item.line) for item in migration.rewrite.diagnostics] == [
+        ("VYD026", 1 if selected else 2)
+    ]
     bom = "\ufeff" if source.startswith("\ufeff") else ""
-    assert migration.rewrite.source == f"{bom}#pragma version {config.target_version}\n{source[len(bom):]}"
+    pragma = "" if selected else f"#pragma version {config.target_version}\n"
+    assert migration.rewrite.source == f"{bom}{pragma}{source[len(bom):]}"
+
+
+@pytest.mark.parametrize(
+    ("source", "strip_pragma", "expected"),
+    [
+        (
+            "@external\ndef f(x: decimal) -> decimal:\n    return sqrt(x)\n",
+            False,
+            "#pragma version 0.4.3\nimport math\n@external\n"
+            "def f(x: decimal) -> decimal:\n    return math.sqrt(x)\n",
+        ),
+        (
+            "# @version 0.3.10\n@external\ndef __init__():\n    pass\n",
+            True,
+            "@deploy\ndef __init__():\n    pass\n",
+        ),
+        (
+            "# @version 0.3.10\nfrom vyper.interfaces import ERC20\n",
+            True,
+            "from ethereum.ercs import IERC20\n",
+        ),
+    ],
+    ids=["insert-import", "strip-before-constructor", "strip-before-import"],
+)
+def test_real_migration_keeps_bom_at_start_across_rules(
+    tmp_path: Path, source: str, strip_pragma: bool, expected: str,
+) -> None:
+    source = "\ufeff" + source
+    contract = tmp_path / "Bom.vy"
+    contract.write_text(source, encoding="utf-8")
+    config = Config(paths=(contract,), source_version="0.3.10", strip_pragma=strip_pragma)
+    request = bounded_migration_request(contract, source, config)
+
+    (migration,) = prepare_migrations((request,), config).files
+
+    assert migration.source_compile.status == "passed", migration.source_compile.stderr
+    assert migration.rewrite.source == "\ufeff" + expected
+    target = compile_target_source(contract, migration.rewrite.source, config)
+    assert target.status == "passed", target.stderr
+    assert apply_rules(migration.rewrite.source, config).source == migration.rewrite.source
 
 
 @pytest.mark.parametrize(

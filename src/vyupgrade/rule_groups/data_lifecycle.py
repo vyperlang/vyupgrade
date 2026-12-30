@@ -947,10 +947,8 @@ class _NamedLock:
 
 def _named_locks(context: RuleContext) -> Iterator[_NamedLock]:
     offsets = context.line_offsets
-    if context.source.startswith("\ufeff"):
-        offsets = [1, *offsets[1:]]
     pending: list[_NamedLock] = []
-    for first, last in logical_statements(context.source[offsets[0]:]):
+    for first, last in logical_statements(context.source):
         if first.start[1] != 0:
             continue
         if first.string == "@":

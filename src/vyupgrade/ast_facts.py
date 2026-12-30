@@ -30,17 +30,19 @@ def compiler_source_sha256(source: str) -> str:
 
 
 class CompilerSource:
-    """Translate source compiler positions into offsets in the captured UTF-8 text."""
+    """Translate compiler positions into source offsets, optionally excluding a detached BOM."""
 
-    def __init__(self, original: str) -> None:
+    def __init__(self, original: str, *, leading_bom: bool = False) -> None:
         self.original = original
-        self.normalized = _compiler_text(original)
-        self._original_lines = [0]
+        compiler_input = "\ufeff" + original if leading_bom else original
+        prefix_length = int(leading_bom)
+        self.normalized = _compiler_text(compiler_input)
+        self._original_lines = [-prefix_length]
         self._compiler_lines = [0]
         collapsed = 0
-        for newline in re.finditer(r"\r\n|[\r\n]", original):
+        for newline in re.finditer(r"\r\n|[\r\n]", compiler_input):
             collapsed += len(newline[0]) - 1
-            self._original_lines.append(newline.end())
+            self._original_lines.append(newline.end() - prefix_length)
             self._compiler_lines.append(newline.end() - collapsed)
 
     def matches_digest(self, digest: object) -> bool:
@@ -53,7 +55,8 @@ class CompilerSource:
         if type(normalized_offset) is not int or not 0 <= normalized_offset <= len(self.normalized):
             return None
         row = bisect_right(self._compiler_lines, normalized_offset) - 1
-        return self._original_lines[row] + normalized_offset - self._compiler_lines[row]
+        offset = self._original_lines[row] + normalized_offset - self._compiler_lines[row]
+        return offset if offset >= 0 else None
 
     def _position(
         self, row: Any, column: Any, raw_position: int, *, byte_columns: bool
@@ -104,7 +107,7 @@ class CompilerSource:
         else:
             start = self.original_offset(raw.start)
             end = self.original_offset(raw.end)
-        if start is None or end is None or start >= end:
+        if start is None or end is None or not 0 <= start < end:
             return None
         return SourceSpan(start, end - start, source_id)
 
