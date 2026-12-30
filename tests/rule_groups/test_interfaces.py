@@ -105,6 +105,84 @@ asset: public(ERC4626)
     assert "asset: public(IERC4626)" in result.source
 
 
+def test_interface_import_rename_in_legacy_flag_variable(config) -> None:
+    source = """# @version 0.2.12
+from vyper.interfaces import ERC20
+
+flag: public(ERC20)
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY020"})))
+
+    assert "flag: public(IERC20)" in result.source
+
+
+@pytest.mark.parametrize(
+    ("pair", "standard"),
+    [
+        ("struct Pair:\n    ERC20: address", "enum Standard:\n    ERC20"),
+        ("struct Pair:\n    (ERC20): address", "enum Standard:\n    (ERC20)"),
+        ("struct Pair: ERC20: address", "enum Standard: ERC20"),
+    ],
+)
+def test_interface_import_rename_preserves_member_names(config, pair: str, standard: str) -> None:
+    source = f"""# @version 0.3.10
+from vyper.interfaces import ERC20
+
+interface Remote:
+    def ERC20() -> uint256: view
+
+{pair}
+
+{standard}
+
+token: ERC20
+
+@external
+@view
+def probe(target: address) -> uint256:
+    pair: Pair = Pair({{ERC20: target}})
+    kind: Standard = Standard.ERC20
+    return Remote(pair.ERC20).ERC20()
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY020"})))
+
+    assert result.source == source.replace(
+        "from vyper.interfaces import ERC20", "from ethereum.ercs import IERC20"
+    ).replace("token: ERC20", "token: IERC20")
+
+
+@pytest.mark.parametrize("header", ["", "({token: address})"])
+def test_interface_rename_preserves_grouped_members_in_default_migration(config, header: str) -> None:
+    source = f"""# @version 0.3.10
+from vyper.interfaces import ERC20
+
+struct Pair{header}: ERC20: address
+
+enum Standard():
+    ERC20
+    Other
+
+event Notice{header}: ERC20: address
+
+@external
+@view
+def probe(target: address) -> ERC20:
+    pair: Pair = Pair({{(ERC20): target}})
+    kind: Standard = Standard.ERC20
+    return ERC20(pair.ERC20)
+"""
+
+    result = apply_rules(source, config(target_version="0.4.3"))
+
+    assert "    ERC20\n" in result.source
+    assert f"struct Pair{header}: ERC20: address" in result.source
+    assert f"event Notice{header}: ERC20: address" in result.source
+    assert "(ERC20): target" in result.source
+    assert "return IERC20(pair.ERC20)" in result.source
+
+
 def test_interface_imports_ignore_documented_implements_declarations(config) -> None:
     source = '''# @version 0.3.10
 """
@@ -504,9 +582,16 @@ def __init__():
     assert any(fix.rule == "VY014" for fix in result.fixes)
 
 
-def test_snekmate_create2_address_import_renamed(config) -> None:
-    source = """# @version 0.4.0
-from snekmate.utils import create2_address
+@pytest.mark.parametrize(
+    "module_import",
+    [
+        "from snekmate.utils import create2_address",
+        "import snekmate.utils.create2_address as create2_address",
+    ],
+)
+def test_snekmate_create2_address_import_renamed(config, module_import: str) -> None:
+    source = f"""# @version 0.4.0
+{module_import}
 
 @external
 def f(salt: bytes32, init_hash: bytes32, factory: address) -> address:
@@ -515,7 +600,7 @@ def f(salt: bytes32, init_hash: bytes32, factory: address) -> address:
 
     result = apply_rules(source, config())
 
-    assert "from snekmate.utils import create2" in result.source
+    assert module_import.replace("create2_address", "create2") + "\n" in result.source
     assert "create2._compute_create2_address(salt, init_hash, factory)" in result.source
     assert any(fix.rule == "VY018" for fix in result.fixes)
 

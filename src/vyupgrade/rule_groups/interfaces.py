@@ -774,6 +774,63 @@ def _function_header_colon(line: str) -> int | None:
     return None
 
 
+def _is_member_name(words: list[str], index: int) -> bool:
+    left, right = index - 1, index + 1
+    if left >= 0 and words[left] in {".", "def"}:
+        return True
+    # Struct constructor keys may be grouped, e.g. Pair({(ERC20): target}).
+    while left >= 0 and right < len(words) and words[left] == "(" and words[right] == ")":
+        left -= 1
+        right += 1
+    return (
+        right < len(words)
+        and words[right] in {":", "="}
+        and (left < 0 or words[left] in {"(", "{", ","})
+    )
+
+
+def _member_body_start(statement: list[tokenize.TokenInfo]) -> int | None:
+    if (
+        len(statement) < 3
+        or statement[0].string not in {"struct", "event", "enum", "flag"}
+        or statement[1].type != tokenize.NAME
+    ):
+        return None
+    depth = 0
+    for i, token in enumerate(statement):
+        if token.string in {"(", "[", "{"}:
+            depth += 1
+        elif token.string in {")", "]", "}"}:
+            depth -= 1
+        elif token.string == ":" and depth == 0:
+            return i + 1
+    return None
+
+
+def _interface_type_edits(source: str, old: str, new: str) -> list[TextEdit]:
+    offsets = _line_offsets(source)
+    edits: list[TextEdit] = []
+    body_start = None
+    for statement in logical_statement_tokens(source):
+        if statement[0].start[1] == 0:
+            body_start = _member_body_start(statement)
+        elif body_start is not None:
+            body_start = 0
+        words = [token.string for token in statement]
+        member = None
+        if body_start is not None:
+            member = next((t for t in statement[body_start:] if t.type == tokenize.NAME), None)
+        for i, token in enumerate(statement):
+            if token.type != tokenize.NAME or token.string != old or token is member:
+                continue
+            if _is_member_name(words, i):
+                continue
+            row, column = token.start
+            start = offsets[row - 1] + column
+            edits.append(TextEdit(start, start + len(old), new))
+    return edits
+
+
 def _interface_imports(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -858,7 +915,7 @@ def _interface_imports(
 
     current = "".join(lines) if changed else source
     for old, new in requested_rewrites.items():
-        next_source, edits = replace_identifier(current, old, new)
+        edits = _interface_type_edits(current, old, new)
         for edit in edits:
             fixes.append(
                 Fix(
@@ -869,7 +926,7 @@ def _interface_imports(
                     new,
                 )
             )
-        current = next_source
+        current = apply_edits(current, edits)
     return current, fixes, diagnostics
 
 
