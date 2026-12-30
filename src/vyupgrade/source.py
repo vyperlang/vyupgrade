@@ -138,12 +138,20 @@ def code_identifiers(source: str) -> set[str]:
 
 
 def replace_identifier(source: str, name: str, replacement: str) -> tuple[str, list[TextEdit]]:
-    mask = code_mask(source)
+    if name not in source:
+        return source, []
+
+    offsets = line_offsets(source)
     edits: list[TextEdit] = []
-    pattern = re.compile(rf"\b{re.escape(name)}\b")
-    for match in pattern.finditer(source):
-        if span_is_code(mask, match.start(), match.end()):
-            edits.append(TextEdit(match.start(), match.end(), replacement))
+    for statement in logical_statement_tokens(source):
+        for i, token in enumerate(statement):
+            if token.type != tokenize.NAME or token.string != name:
+                continue
+            if i and statement[i - 1].string in {".", "def"}:
+                continue
+            row, column = token.start
+            start = offsets[row - 1] + column
+            edits.append(TextEdit(start, start + len(name), replacement))
     return apply_edits(source, edits), edits
 
 

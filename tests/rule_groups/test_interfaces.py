@@ -105,6 +105,29 @@ asset: public(ERC4626)
     assert "asset: public(IERC4626)" in result.source
 
 
+def test_interface_import_rename_preserves_method_names(config) -> None:
+    source = """# @version 0.3.10
+from vyper.interfaces import ERC20
+
+interface Remote:
+    def ERC20() -> uint256: view
+
+token: ERC20
+
+@external
+@view
+def probe(target: address) -> uint256:
+    return Remote(target).ERC20()
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY020"})))
+
+    assert "from ethereum.ercs import IERC20" in result.source
+    assert "token: IERC20" in result.source
+    assert "def ERC20() -> uint256: view" in result.source
+    assert "Remote(target).ERC20()" in result.source
+
+
 def test_interface_imports_ignore_documented_implements_declarations(config) -> None:
     source = '''# @version 0.3.10
 """
