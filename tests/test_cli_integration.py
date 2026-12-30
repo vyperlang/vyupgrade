@@ -23,7 +23,12 @@ from vyupgrade.compiler import (
     compile_target_source,
     unavailable_validation_artifacts,
 )
-from vyupgrade.engine import bounded_migration_request, prepare_migrations
+from vyupgrade.engine import (
+    MigrationRequest,
+    SourceCompileAttempt,
+    bounded_migration_request,
+    prepare_migrations,
+)
 from vyupgrade.models import Config, package_set_sha256
 
 
@@ -984,6 +989,14 @@ def value() -> uint256:
     assert json.loads(second_report.read_text())["files"][0]["changed"] is False
 
 
+_LOCKED_FUNCTION = "@{visibility}\n{decorator}\ndef {name}():\n    pass\n"
+_GUARD = '@nonreentrant("guard")'
+_SHARED_LOCK_SOURCE = (
+    _LOCKED_FUNCTION.format(visibility="external", decorator=_GUARD, name="f") + "\n"
+    + _LOCKED_FUNCTION.format(visibility="internal", decorator=_GUARD, name="g")
+)
+
+
 @pytest.mark.parametrize(
     ("spec", "locked", "second_key", "aggressive", "warning", "rewrites"),
     [
@@ -1016,9 +1029,14 @@ def test_real_named_lock_migration(
         )
         subprocess.run([find_uv_bin(), "lock", "--project", str(tmp_path)], check=True)
     contract = tmp_path / "Locks.vy"
-    source = f'# @version {spec}\n@external\n@nonreentrant("guard")\ndef f():\n    pass\n'
+    decorator = r'@nonreentrant ("gu\x61rd")' if spec == "0.3.0" else _GUARD
+    source = f"# @version {spec}\n" + _LOCKED_FUNCTION.format(
+        visibility="external", decorator=decorator, name="f"
+    )
     if second_key is not None:
-        source += f'\n@internal\n@nonreentrant("{second_key}")\ndef g():\n    pass\n'
+        source += "\n" + _LOCKED_FUNCTION.format(
+            visibility="internal", decorator=f'@nonreentrant("{second_key}")', name="g"
+        )
     contract.write_text(source)
     config = Config(
         paths=(contract,),
@@ -1035,12 +1053,95 @@ def test_real_named_lock_migration(
         assert migration.source_compile.compiler_authority == "project-lock"
     lock_warnings = [diag for diag in migration.rewrite.diagnostics if diag.rule != "VY090"]
     assert [diag.rule for diag in lock_warnings] == ([warning] if warning else [])
-    expected = source.replace('@nonreentrant("guard")', "@nonreentrant") if rewrites else source
+    expected = source.replace(_GUARD, "@nonreentrant") if rewrites else source
     assert migration.rewrite.source == expected
     if warning == "VYD026":
         assert lock_warnings[0].line == 3
         assert "guard" in lock_warnings[0].message
         assert spec.removeprefix("^") in lock_warnings[0].message
+
+
+@pytest.mark.parametrize(
+    ("pragma", "requirement", "python", "affected"),
+    [
+        ("", "vyper==0.3.10", ">=3.11,<3.14", ""),
+        ("", "vyper>=0.3.0,<0.4", ">=3.11,<3.14", "0.3.0"),
+        ("", "vyper", ">=3.8,<3.9", "0.2.15, 0.2.16, 0.3.0"),
+        ("^0.3.0", "vyper==0.3.10", ">=3.11,<3.14", ""),
+    ],
+)
+def test_real_named_lock_migration_respects_project_constraints(
+    tmp_path: Path, pragma: str, requirement: str, python: str, affected: str,
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "contracts"\nversion = "0.1.0"\n'
+        f'requires-python = "{python}"\ndependencies = ["{requirement}", "setuptools<82"]\n'
+    )
+    source = (f"# @version {pragma}\n" if pragma else "") + _SHARED_LOCK_SOURCE
+    contract = tmp_path / "Locks.vy"
+    contract.write_text(source)
+    config = Config(paths=(contract,), select=frozenset({"VY090", "VYD026"}))
+    request = bounded_migration_request(contract, source, config)
+
+    (migration,) = prepare_migrations((request,), config).files
+
+    assert migration.source_compile.status == "passed", migration.source_compile.stderr
+    assert migration.source_compile.compiler_authority == "project-manifest"
+    warnings = [diag for diag in migration.rewrite.diagnostics if diag.rule == "VYD026"]
+    if affected:
+        (warning,) = warnings
+        assert f"Vyper {affected}, which" in warning.message
+        assert migration.rewrite.source == source
+    else:
+        assert warnings == []
+        assert migration.rewrite.source == source.replace(_GUARD, "@nonreentrant")
+
+
+def test_real_named_lock_migration_considers_failed_source_compiler(tmp_path: Path) -> None:
+    source = "# @version 0.3.1\n" + _SHARED_LOCK_SOURCE
+    contract = tmp_path / "Locks.vy"
+    contract.write_text(source)
+    config = Config(paths=(contract,), select=frozenset({"VY090", "VYD026"}))
+    attempt = SourceCompileAttempt("0.3.0", "0.3.1")
+    request = MigrationRequest(contract, source, "0.3.1", (attempt,))
+
+    (migration,) = prepare_migrations((request,), config).files
+
+    assert migration.source_compile.status == "failed"
+    assert migration.source_compile.resolved_compiler == "0.3.0"
+    (warning,) = migration.rewrite.diagnostics
+    assert warning.rule == "VYD026"
+    assert "Vyper 0.3.0, which" in warning.message
+    assert migration.rewrite.source == source
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_real_named_lock_migration_considers_marker_environments(tmp_path: Path, locked: bool) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "contracts"\nversion = "0.1.0"\nrequires-python = ">=3.8,<3.14"\n'
+        'dependencies = ["vyper==0.2.16; python_version < \'3.10\'", '
+        '"vyper==0.3.10; python_version >= \'3.10\'", "setuptools<82"]\n'
+    )
+    if locked:
+        subprocess.run(
+            [find_uv_bin(), "lock", "--project", str(tmp_path), "--python", "3.11"], check=True
+        )
+    contract = tmp_path / "Locks.vy"
+    contract.write_text(_SHARED_LOCK_SOURCE)
+    config = Config(paths=(contract,), source_python="3.11", select=frozenset({"VY090", "VYD026"}))
+    request = bounded_migration_request(contract, _SHARED_LOCK_SOURCE, config)
+
+    (migration,) = prepare_migrations((request,), config).files
+
+    assert migration.source_compile.status == "passed", migration.source_compile.stderr
+    assert migration.source_compile.resolved_compiler == "0.3.10"
+    assert migration.source_compile.compiler_authority == ("project-lock" if locked else "project-manifest")
+    (warning,) = migration.rewrite.diagnostics
+    assert warning.rule == "VYD026"
+    affected = "0.2.16" if locked else "0.2.15, 0.2.16, 0.3.0"
+    assert f"Vyper {affected}, which" in warning.message
+    assert migration.rewrite.source == _SHARED_LOCK_SOURCE
 
 
 # Vyper < 0.3.1 runs the compiler adapter under Python 3.8 and imports

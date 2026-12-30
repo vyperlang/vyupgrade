@@ -199,8 +199,12 @@ modern Python interpreter.
   lock names. `VYD026` flags one lock name on multiple functions when the
   source can have been built with Vyper 0.2.15, 0.2.16, or 0.3.0, which assign
   a separate lock to each function. It also flags this case when the original
-  compiler is unknown. Merging separate locks changes callback behavior, so
-  `VY090` rewrites these cases only with `--aggressive`.
+  compiler is unknown. Source pragmas and unconditional Vyper version
+  requirements from a successful project compile narrow the possible
+  releases. An enforced project lock contributes all its Vyper versions,
+  including versions for other marker environments. Merging separate locks
+  changes callback behavior, so `VY090` rewrites these cases only with
+  `--aggressive`.
 - Storage arrays bounded by `max_value(uint256)` or the max-uint256 literal:
   `VYD020` flags the storage addressing and index-bound changes. With
   `--aggressive`, `VY091` converts the declaration to `HashMap[uint256, T]`.

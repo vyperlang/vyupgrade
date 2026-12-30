@@ -419,16 +419,20 @@ class CompilerFacts:
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
-    compiler_version: VyperVersion | None = None
+    resolved_compiler_version: VyperVersion | None = None
     compiler_authority: CompilerAuthority | None = None
+    compiler_declarations: tuple[CompilerDeclaration, ...] = ()
+    locked_compiler_versions: frozenset[VyperVersion] = frozenset()
 
     @classmethod
     def from_artifacts(
         cls,
         artifacts: dict[str, object] | None,
         *,
-        compiler_version: VyperVersion | None = None,
+        resolved_compiler_version: VyperVersion | None = None,
         compiler_authority: CompilerAuthority | None = None,
+        compiler_declarations: tuple[CompilerDeclaration, ...] = (),
+        locked_compiler_versions: frozenset[VyperVersion] = frozenset(),
     ) -> CompilerFacts:
         def output(name: str) -> dict[str, Any] | None:
             value = artifacts.get(name) if artifacts else None
@@ -438,8 +442,10 @@ class CompilerFacts:
             ast=output("ast"),
             annotated_ast=output("annotated_ast"),
             external_calls=output("external_calls_v1"),
-            compiler_version=compiler_version,
+            resolved_compiler_version=resolved_compiler_version,
             compiler_authority=compiler_authority,
+            compiler_declarations=compiler_declarations,
+            locked_compiler_versions=locked_compiler_versions,
         )
 
 

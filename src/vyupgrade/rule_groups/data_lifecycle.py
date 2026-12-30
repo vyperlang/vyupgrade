@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import ast
+import io
 import re
 import tokenize
 import unicodedata
 from bisect import bisect_left
 from collections.abc import Iterator
+from dataclasses import dataclass
+
+from packaging.requirements import Requirement
 
 from ..analysis import SourceFacts, parse_source_facts
 from ..models import Diagnostic, Fix
@@ -23,14 +28,16 @@ from ..source import (
     code_mask,
     find_matching,
     line_number,
+    line_offsets,
     logical_statement_tokens,
+    logical_statements,
     lone_cr_as_lf,
     replace_identifier,
     split_top_level_arg_spans,
     split_top_level_args,
     span_is_code,
 )
-from ..versions import VyperVersion, known_versions_satisfying
+from ..versions import KNOWN_VERSIONS, VyperVersion, known_versions_satisfying
 
 
 _PER_FUNCTION_LOCK_VERSIONS = tuple(VyperVersion(version) for version in ("0.2.15", "0.2.16", "0.3.0"))
@@ -912,42 +919,94 @@ def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], l
 
 
 def _possible_per_function_lock_versions(context: RuleContext) -> tuple[VyperVersion, ...]:
-    compiler = context.compiler_facts.compiler_version
-    authority = context.compiler_facts.compiler_authority
+    facts = context.compiler_facts
+    compiler = facts.resolved_compiler_version
     source_spec = context.migration.source_spec
-    if compiler is not None and authority in {"project-lock", "explicit-executable"}:
-        possible = {compiler}
-    elif source_spec is None:
-        return _PER_FUNCTION_LOCK_VERSIONS
-    else:
-        possible = set(known_versions_satisfying(source_spec))
-        if compiler is not None:
-            possible.add(compiler)
-    return tuple(version for version in _PER_FUNCTION_LOCK_VERSIONS if version in possible)
+    if compiler is not None and facts.compiler_authority == "explicit-executable":
+        return (compiler,) if compiler in _PER_FUNCTION_LOCK_VERSIONS else ()
+    if facts.compiler_authority == "project-lock":
+        locked = facts.locked_compiler_versions
+        if not locked or not locked.issubset(KNOWN_VERSIONS):
+            return _PER_FUNCTION_LOCK_VERSIONS
+        return tuple(version for version in _PER_FUNCTION_LOCK_VERSIONS if version in locked)
+
+    specs = [source_spec] if source_spec else []
+    if facts.compiler_authority == "project-manifest":
+        for declaration in facts.compiler_declarations:
+            if declaration.kind == "project":
+                requirement = Requirement(declaration.value)
+                if requirement.marker is None and requirement.specifier:
+                    specs.append(str(requirement.specifier))
+    candidates = [known_versions_satisfying(spec) for spec in specs]
+    return tuple(
+        version for version in _PER_FUNCTION_LOCK_VERSIONS
+        if version == compiler or all(version in admitted for admitted in candidates)
+    )
+
+
+@dataclass(frozen=True)
+class _NamedLock:
+    key: str
+    line: int
+    start: int
+    end: int
+
+
+def _named_locks(context: RuleContext) -> Iterator[_NamedLock]:
+    offsets = context.line_offsets
+    pending: list[_NamedLock] = []
+    for first, last in logical_statements(context.source):
+        if first.start[1] != 0:
+            continue
+        if first.string == "@":
+            row = first.start[0]
+            start = offsets[row - 1]
+            end = offsets[last.end[0] - 1] + last.end[1]
+            try:
+                decorator = ast.parse(context.source[start + 1:end].lstrip(), mode="eval").body
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            match decorator:
+                case ast.Call(
+                    func=ast.Name(id="nonreentrant"),
+                    args=[ast.Constant(value=str() as key)],
+                    keywords=[],
+                ) if key:
+                    pending.append(_NamedLock(key, row, start, end))
+            continue
+        if first.string == "def" and len(pending) == 1:
+            yield pending[0]
+        pending.clear()
+
+
+def _rewrite_named_lock(decorator: str) -> str:
+    if "#" not in decorator:
+        return "@nonreentrant"
+    offsets = line_offsets(decorator)
+    tokens = tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(decorator)).readline)
+    comments = []
+    for token in tokens:
+        if token.type == tokenize.COMMENT:
+            row, column = token.start
+            comments.append(decorator[offsets[row - 1] + column:offsets[row]])
+    return "".join(comments) + "@nonreentrant"
 
 
 def _nonreentrant(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    pattern = re.compile(r"@nonreentrant\(\s*([\"'])(.+?)\1\s*\)")
-    mask = rule_context.code_mask
-    matches = [
-        match
-        for match in pattern.finditer(source)
-        if span_is_code(mask, match.start(), match.start() + len("@nonreentrant"))
-    ]
-    locks = {match.group(2) for match in matches}
+    matches = list(_named_locks(rule_context))
+    locks = {match.key for match in matches}
     diagnostics: list[Diagnostic] = []
     fixes: list[Fix] = []
     if not locks:
         return source, fixes, diagnostics
     if len(locks) > 1 and rule_context.is_enabled("VYD002"):
-        first = matches[0]
         diagnostics.append(
             Diagnostic(
                 "VYD002",
-                line_number(source, first.start()),
+                matches[0].line,
                 "multiple named reentrancy locks found; 0.4.x uses a global lock, "
                 "so merging them changes callback behavior. Use --aggressive to apply VY090",
             )
@@ -965,7 +1024,7 @@ def _nonreentrant(
             diagnostics.append(
                 Diagnostic(
                     "VYD026",
-                    line_number(source, matches[0].start()),
+                    matches[0].line,
                     f"named reentrancy lock {key!r} is used by multiple functions. "
                     f"The source may have been built with Vyper {releases}, which gives each "
                     "function its own lock. Merging them changes callback behavior. "
@@ -977,26 +1036,17 @@ def _nonreentrant(
             return source, fixes, diagnostics
     if not rule_context.is_enabled("VY090"):
         return source, fixes, diagnostics
-    diagnostics.extend(
-        Diagnostic(
-            "VY090",
-            line_number(source, match.start()),
-            "named nonreentrant lock rewritten. Review callback assumptions",
-        )
-        for match in matches
-    )
     edits: list[TextEdit] = []
     for match in matches:
-        fixes.append(
-            Fix(
-                "VY090",
-                line_number(source, match.start()),
-                "removed named nonreentrant lock",
-                match.group(0),
-                "@nonreentrant",
-            )
+        before = source[match.start:match.end]
+        after = _rewrite_named_lock(before)
+        diagnostics.append(
+            Diagnostic("VY090", match.line, "named nonreentrant lock rewritten. Review callback assumptions")
         )
-        edits.append(TextEdit(match.start(), match.end(), "@nonreentrant"))
+        fixes.append(
+            Fix("VY090", match.line, "removed named nonreentrant lock", before, after)
+        )
+        edits.append(TextEdit(match.start, match.end, after))
 
     return apply_edits(source, edits), fixes, diagnostics
 
