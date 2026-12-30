@@ -1062,6 +1062,28 @@ def test_real_named_lock_migration(
 
 
 @pytest.mark.parametrize(
+    "decorator",
+    ["\ufeff" + _GUARD, "@\\\n    " + _GUARD[1:]],
+    ids=["utf8-bom", "continued-at-sign"],
+)
+def test_real_named_lock_migration_preserves_decorator_spellings(
+    tmp_path: Path, decorator: str,
+) -> None:
+    source = _SHARED_LOCK_SOURCE.replace(f"@external\n{_GUARD}", f"{decorator}\n@external", 1)
+    contract = tmp_path / "Locks.vy"
+    contract.write_text(source, encoding="utf-8")
+    config = Config(paths=(contract,), source_version="0.3.0", select=frozenset({"VY090", "VYD026"}))
+    request = bounded_migration_request(contract, source, config)
+
+    (migration,) = prepare_migrations((request,), config).files
+
+    assert migration.source_compile.status in {"passed", "degraded"}, migration.source_compile.stderr
+    assert migration.source_compile.resolved_compiler == "0.3.0"
+    assert [(item.rule, item.line) for item in migration.rewrite.diagnostics] == [("VYD026", 1)]
+    assert migration.rewrite.source == source
+
+
+@pytest.mark.parametrize(
     ("pragma", "requirement", "python", "affected"),
     [
         ("", "vyper==0.3.10", ">=3.11,<3.14", ""),
@@ -1141,6 +1163,38 @@ def test_real_named_lock_migration_considers_marker_environments(tmp_path: Path,
     assert warning.rule == "VYD026"
     affected = "0.2.16" if locked else "0.2.15, 0.2.16, 0.3.0"
     assert f"Vyper {affected}, which" in warning.message
+    assert migration.rewrite.source == _SHARED_LOCK_SOURCE
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        ["Vyper>=0.3.0,<0.4"],
+        ["vyper==0.2.16; python_version < '3.10'", "vyper==0.3.10; python_version >= '3.10'"],
+    ],
+    ids=["ranged", "markers"],
+)
+def test_real_named_lock_migration_respects_uv_overrides(
+    tmp_path: Path, overrides: list[str],
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "contracts"\nversion = "0.1.0"\nrequires-python = ">=3.8,<3.14"\n'
+        'dependencies = ["vyper==0.3.10", "setuptools<82"]\n'
+        "\n[tool.uv]\n"
+        f"override-dependencies = {json.dumps(overrides)}\n"
+    )
+    contract = tmp_path / "Locks.vy"
+    contract.write_text(_SHARED_LOCK_SOURCE)
+    config = Config(paths=(contract,), source_python="3.11", select=frozenset({"VY090", "VYD026"}))
+    request = bounded_migration_request(contract, _SHARED_LOCK_SOURCE, config)
+
+    (migration,) = prepare_migrations((request,), config).files
+
+    assert migration.source_compile.status == "passed", migration.source_compile.stderr
+    assert migration.source_compile.resolved_compiler == "0.3.10"
+    assert migration.source_compile.compiler_authority == "project-manifest"
+    assert [item.rule for item in migration.rewrite.diagnostics] == ["VYD026"]
     assert migration.rewrite.source == _SHARED_LOCK_SOURCE
 
 

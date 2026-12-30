@@ -2980,20 +2980,69 @@ def _project_data(pyproject: Path) -> dict[str, object]:
         return {}
 
 
+def _recorded_text(identity: ContentIdentity | None) -> str | None:
+    if identity is None:
+        return None
+    try:
+        content = Path(identity.path).read_bytes()
+        if hashlib.sha256(content).hexdigest() == identity.sha256:
+            return content.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
+
+
+def project_compiler_specs(result: CompileResult) -> tuple[str, ...]:
+    """Return unconditional Vyper specifiers that an unlocked project enforces."""
+    context = result.dependency_context
+    if result.compiler_authority != "project-manifest" or context is None:
+        return ()
+    manifest = _recorded_text(context.manifest)
+    if manifest is None:
+        return ()
+    try:
+        root = tomllib.loads(manifest)
+    except tomllib.TOMLDecodeError:
+        return ()
+    match root:
+        case {"tool": {"uv": {"override-dependencies": list(overrides)}}}:
+            for override in overrides:
+                match override:
+                    case str(requirement):
+                        dependencies = [requirement]
+                    case {"dependencies": list(dependencies)}:
+                        pass
+                    case _:
+                        return ()
+                if any(
+                    _dependency_name(requirement) == "vyper"
+                    for requirement in dependencies
+                    if isinstance(requirement, str)
+                ):
+                    return ()
+    requirements = (
+        Requirement(declaration.value)
+        for declaration in result.compiler_declarations
+        if declaration.kind == "project"
+    )
+    return tuple(
+        str(requirement.specifier) for requirement in requirements
+        if requirement.marker is None and requirement.specifier
+    )
+
+
 def locked_vyper_versions(lockfile: ContentIdentity | None) -> frozenset[VyperVersion]:
     """Return all Vyper versions in the recorded lock, or an empty set if unverified."""
-    if lockfile is None:
+    text = _recorded_text(lockfile)
+    if text is None:
         return frozenset()
     try:
-        content = Path(lockfile.path).read_bytes()
-        if hashlib.sha256(content).hexdigest() != lockfile.sha256:
-            return frozenset()
-        match tomllib.loads(content.decode("utf-8")):
+        match tomllib.loads(text):
             case {"package": list(packages)}:
                 pass
             case _:
                 return frozenset()
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except tomllib.TOMLDecodeError:
         return frozenset()
 
     versions: set[VyperVersion] = set()

@@ -421,7 +421,7 @@ class CompilerFacts:
     external_calls: dict[str, Any] | None = None
     resolved_compiler_version: VyperVersion | None = None
     compiler_authority: CompilerAuthority | None = None
-    compiler_declarations: tuple[CompilerDeclaration, ...] = ()
+    project_compiler_specs: tuple[str, ...] = ()
     locked_compiler_versions: frozenset[VyperVersion] = frozenset()
 
     @classmethod
@@ -431,7 +431,7 @@ class CompilerFacts:
         *,
         resolved_compiler_version: VyperVersion | None = None,
         compiler_authority: CompilerAuthority | None = None,
-        compiler_declarations: tuple[CompilerDeclaration, ...] = (),
+        project_compiler_specs: tuple[str, ...] = (),
         locked_compiler_versions: frozenset[VyperVersion] = frozenset(),
     ) -> CompilerFacts:
         def output(name: str) -> dict[str, Any] | None:
@@ -444,7 +444,7 @@ class CompilerFacts:
             external_calls=output("external_calls_v1"),
             resolved_compiler_version=resolved_compiler_version,
             compiler_authority=compiler_authority,
-            compiler_declarations=compiler_declarations,
+            project_compiler_specs=project_compiler_specs,
             locked_compiler_versions=locked_compiler_versions,
         )
 

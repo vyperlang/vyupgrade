@@ -9,8 +9,6 @@ from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from packaging.requirements import Requirement
-
 from ..analysis import SourceFacts, parse_source_facts
 from ..models import Diagnostic, Fix
 from .numeric_casts import cast_integer_arg_to_expected
@@ -930,14 +928,9 @@ def _possible_per_function_lock_versions(context: RuleContext) -> tuple[VyperVer
             return _PER_FUNCTION_LOCK_VERSIONS
         return tuple(version for version in _PER_FUNCTION_LOCK_VERSIONS if version in locked)
 
-    specs = [source_spec] if source_spec else []
-    if facts.compiler_authority == "project-manifest":
-        for declaration in facts.compiler_declarations:
-            if declaration.kind == "project":
-                requirement = Requirement(declaration.value)
-                if requirement.marker is None and requirement.specifier:
-                    specs.append(str(requirement.specifier))
-    candidates = [known_versions_satisfying(spec) for spec in specs]
+    candidates = [known_versions_satisfying(spec) for spec in facts.project_compiler_specs]
+    if source_spec:
+        candidates.append(known_versions_satisfying(source_spec))
     return tuple(
         version for version in _PER_FUNCTION_LOCK_VERSIONS
         if version == compiler or all(version in admitted for admitted in candidates)
@@ -954,8 +947,10 @@ class _NamedLock:
 
 def _named_locks(context: RuleContext) -> Iterator[_NamedLock]:
     offsets = context.line_offsets
+    if context.source.startswith("\ufeff"):
+        offsets = [1, *offsets[1:]]
     pending: list[_NamedLock] = []
-    for first, last in logical_statements(context.source):
+    for first, last in logical_statements(context.source[offsets[0]:]):
         if first.start[1] != 0:
             continue
         if first.string == "@":
@@ -963,7 +958,7 @@ def _named_locks(context: RuleContext) -> Iterator[_NamedLock]:
             start = offsets[row - 1]
             end = offsets[last.end[0] - 1] + last.end[1]
             try:
-                decorator = ast.parse(context.source[start + 1:end].lstrip(), mode="eval").body
+                decorator = ast.parse(f"({context.source[start + 1:end]}\n)", mode="eval").body
             except (SyntaxError, ValueError, RecursionError):
                 continue
             match decorator:

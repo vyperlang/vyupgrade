@@ -19,6 +19,7 @@ from .compiler import (
     compile_source_file,
     compile_target_source,
     locked_vyper_versions,
+    project_compiler_specs,
     target_overlay,
     unavailable_validation_artifacts,
 )
@@ -215,7 +216,7 @@ def prepare_migrations(
             source_compile.artifacts if source_compiled else None,
             resolved_compiler_version=parse_version(source_compile.resolved_compiler),
             compiler_authority=source_compile.compiler_authority if source_compiled else None,
-            compiler_declarations=source_compile.compiler_declarations if source_compiled else (),
+            project_compiler_specs=project_compiler_specs(source_compile) if source_compiled else (),
             locked_compiler_versions=lock_versions,
         )
         interface_wildcards = wildcard_plans.get(request.path.resolve())
