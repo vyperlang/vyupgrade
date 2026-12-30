@@ -781,7 +781,12 @@ def _interface_type_edits(source: str, old: str, new: str) -> list[TextEdit]:
     for statement in logical_statement_tokens(source):
         top_level = statement[0].start[1] == 0
         if top_level:
-            in_members = statement[0].string in {"struct", "enum", "flag"}
+            in_members = (
+                len(statement) >= 3
+                and statement[0].string in {"struct", "enum", "flag"}
+                and statement[1].type == tokenize.NAME
+                and statement[2].string == ":"
+            )
         member = None
         if in_members:
             # The first member may be on the same line as the header.

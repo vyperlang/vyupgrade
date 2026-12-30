@@ -105,6 +105,18 @@ asset: public(ERC4626)
     assert "asset: public(IERC4626)" in result.source
 
 
+def test_interface_import_rename_in_legacy_flag_variable(config) -> None:
+    source = """# @version 0.2.12
+from vyper.interfaces import ERC20
+
+flag: public(ERC20)
+"""
+
+    result = apply_rules(source, config(select=frozenset({"VY020"})))
+
+    assert "flag: public(IERC20)" in result.source
+
+
 @pytest.mark.parametrize(
     ("pair", "standard"),
     [
