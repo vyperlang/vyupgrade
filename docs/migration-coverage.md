@@ -345,8 +345,9 @@ modern Python interpreter.
 ### v0.3.5
 
 - `create_from_blueprint` accepts arbitrary data: no-op for source migration;
-  `VY080` supplies the legacy `code_offset=0` across `0.4.0` unless the
-  builtin call explicitly supplies that keyword.
+  `VY080` supplies the legacy `code_offset=0` across `0.4.0` for calls that
+  omit it. A broad pragma keeps its implicit offset when the explicit source
+  compiler or all Vyper versions in the project lock are at least `0.4.0b1`.
 - `empty()` accepted in constants/default arguments: no-op. This only accepts a
   form previously rejected.
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import signal
 import shutil
 import subprocess
@@ -333,6 +334,44 @@ records: HashMap[address, Record]
     assert contract.read_text(encoding="utf-8") == source.replace(
         "# @version 0.3.10", "#pragma version 0.4.3", 1
     )
+
+
+@pytest.mark.parametrize("compiler_selection", ["explicit", "locked", "range"])
+def test_real_blueprint_offset_with_broad_pragma(tmp_path: Path, compiler_selection: str) -> None:
+    contract = tmp_path / "factory.vy"
+    factory = """\
+@external
+def make(blueprint: address) -> address:
+    return create_from_blueprint(blueprint)
+"""
+    contract.write_text(f"#pragma version >=0.3.10,<0.5.0\n\n{factory}", encoding="utf-8")
+    args = [str(contract), "--target-version", "0.4.3", "--write"]
+    if compiler_selection == "explicit":
+        executable = tmp_path / "vyper"
+        executable.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(str(find_uv_bin()))} run --no-project '
+            '--with vyper==0.4.3 vyper "$@"\n',
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+        args.extend(["--source-vyper", str(executable)])
+    elif compiler_selection == "locked":
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "blueprint-factory"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\ndependencies = ["vyper==0.4.3"]\n',
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [find_uv_bin(), "lock", "--project", str(tmp_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        factory = factory.replace("(blueprint)", "(blueprint, code_offset=0)")
+
+    assert main(args) == 0
+    assert contract.read_text(encoding="utf-8") == f"#pragma version 0.4.3\n\n{factory}"
 
 
 def test_real_compiler_nested_array_layouts_are_comparable(tmp_path: Path) -> None:

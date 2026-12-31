@@ -30,6 +30,10 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
+from ..versions import VyperVersion
+
+
+_BLUEPRINT_HEADER_DEFAULT = VyperVersion("0.4.0b1")
 
 
 def _constructor_deploy(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -863,11 +867,18 @@ def _blueprint_default_calls(
 
 def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
+    if source.isascii() and "create_from_blueprint" not in source:
+        return source, [], []
+    facts = rule_context.compiler_facts
+    versions = facts.locked_compiler_versions
+    if facts.compiler_authority == "explicit-executable" and facts.resolved_compiler_version is not None:
+        versions = frozenset({facts.resolved_compiler_version})
+    if versions and min(versions) >= _BLUEPRINT_HEADER_DEFAULT:
+        return source, [], []
+
     diagnostics: list[Diagnostic] = []
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
-    if source.isascii() and "create_from_blueprint" not in source:
-        return source, fixes, diagnostics
     lexical_source = lone_cr_as_lf(source)
     offsets = rule_context.with_source(lexical_source).line_offsets
     for line, tokens in _blueprint_default_calls(lexical_source, offsets):

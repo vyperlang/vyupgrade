@@ -2980,6 +2980,47 @@ def _project_data(pyproject: Path) -> dict[str, object]:
         return {}
 
 
+def _recorded_text(identity: ContentIdentity | None) -> str | None:
+    if identity is None:
+        return None
+    try:
+        content = Path(identity.path).read_bytes()
+        if hashlib.sha256(content).hexdigest() == identity.sha256:
+            return content.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
+
+
+def locked_vyper_versions(lockfile: ContentIdentity | None) -> frozenset[VyperVersion]:
+    """Return all Vyper versions in the recorded lock, or an empty set if unverified."""
+    text = _recorded_text(lockfile)
+    if text is None:
+        return frozenset()
+    try:
+        match tomllib.loads(text):
+            case {"package": list(packages)}:
+                pass
+            case _:
+                return frozenset()
+    except tomllib.TOMLDecodeError:
+        return frozenset()
+
+    versions: set[VyperVersion] = set()
+    for package in packages:
+        match package:
+            case {"name": str(name)} if _normalized_dependency_name(name) != "vyper":
+                continue
+            case {"name": str(), "version": str(version)}:
+                try:
+                    versions.add(Version(Version(version).public))
+                except InvalidVersion:
+                    return frozenset()
+            case _:
+                return frozenset()
+    return frozenset(versions)
+
+
 def _declared_local_source_paths(
     pyproject: Path,
     data: dict[str, object],

@@ -54,7 +54,9 @@ Paths may be files or directories; directories are searched recursively for
 override the inference for files that have no pragma.
 
 Rule gating for broad source pragmas uses the oldest satisfying compiler so
-historical migrations still run. Unless `--source-vyper` overrides discovery,
+historical migrations still run. `VY080` keeps the implicit blueprint offset
+when the explicit source compiler or every Vyper version in the project lock
+already defaults to 3. Unless `--source-vyper` overrides discovery,
 source-validation authority is the nearest project's declared Vyper resolution
 (including its lock), then an exact pragma, then the newest known compiler that
 satisfies a ranged pragma without exceeding the requested target. Ranged
