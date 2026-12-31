@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Rewrite `#pragma venom`, which only Vyper `0.4.1` accepts, to
+  `#pragma experimental-codegen` when a migration crosses `0.4.2` (`VY134`).
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into
