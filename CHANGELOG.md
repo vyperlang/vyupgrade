@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Keep the implicit `create_from_blueprint` offset (`VY080`) when the source
+  compiler evidence confirms the newer default of 3.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

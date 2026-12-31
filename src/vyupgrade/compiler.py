@@ -57,6 +57,7 @@ from .versions import (
     infer_pragma,
     known_versions_satisfying,
     legacy_prerelease_version,
+    parse_public_version,
     parse_version,
 )
 
@@ -2839,6 +2840,7 @@ def _declared_project_environment(
     # A lock that no longer matches its manifest cannot provision what the manifest declares, so
     # it is resolved like an unlocked project: from the manifest, in a mirror without the lock.
     locked = lockfile.is_file() and _lock_matches_manifest(root, timeout=network_timeout)
+    lock_contents = lockfile.read_bytes() if locked else None
     selected_data = _project_data(pyproject)
     root_data = _project_data(workspace_manifest)
     project = selected_data.get("project")
@@ -2854,13 +2856,20 @@ def _declared_project_environment(
         mode="project",
         project_root=str(root),
         manifest=_content_identity(workspace_manifest),
-        lockfile=_content_identity(lockfile) if locked else None,
+        lockfile=(
+            ContentIdentity(str(lockfile.resolve()), hashlib.sha256(lock_contents).hexdigest())
+            if lock_contents is not None else None
+        ),
         python_constraint=python_constraint if isinstance(python_constraint, str) else None,
         declared_sources=tuple(
             sorted(
                 (_tree_identity(path) for path in declared_source_paths),
                 key=lambda identity: identity.path,
             )
+        ),
+        locked_compiler_versions=(
+            _locked_vyper_versions(lock_contents)
+            if project_compiler and lock_contents is not None else frozenset()
         ),
     )
     if locked:
@@ -2978,6 +2987,28 @@ def _project_data(pyproject: Path) -> dict[str, object]:
         return tomllib.loads(pyproject.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return {}
+
+
+def _locked_vyper_versions(contents: bytes) -> frozenset[VyperVersion]:
+    try:
+        match tomllib.loads(contents.decode("utf-8")):
+            case {"package": list(packages)}:
+                pass
+            case _:
+                return frozenset()
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return frozenset()
+
+    versions: set[VyperVersion] = set()
+    for package in packages:
+        match package:
+            case {"name": str(name)} if _normalized_dependency_name(name) != "vyper":
+                continue
+            case {"name": str(), "version": str(version)} if parsed := parse_public_version(version):
+                versions.add(parsed)
+            case _:
+                return frozenset()
+    return frozenset(versions)
 
 
 def _declared_local_source_paths(

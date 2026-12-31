@@ -113,6 +113,29 @@ def parse_version(raw: str | None) -> VyperVersion | None:
         return None
 
 
+def parse_public_version(raw: str | None) -> VyperVersion | None:
+    try:
+        return Version(Version(raw or "").public)
+    except InvalidVersion:
+        return None
+
+
+def exact_version(spec: str | None) -> VyperVersion | None:
+    specifiers = _specifier_set(spec) if spec else None
+    if specifiers is None:
+        return None
+    for specifier in specifiers:
+        if specifier.operator not in {"==", "==="} or "*" in specifier.version:
+            continue
+        try:
+            version = Version(specifier.version)
+        except InvalidVersion:
+            continue
+        if specifiers.contains(version, prereleases=True):
+            return version
+    return None
+
+
 def ensure_version(raw: str | VyperVersion) -> VyperVersion:
     if isinstance(raw, VyperVersion):
         return raw

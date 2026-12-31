@@ -7,7 +7,7 @@ from bisect import bisect_left
 from collections.abc import Iterator
 
 from ..analysis import SourceFacts, parse_source_facts
-from ..models import Diagnostic, Fix
+from ..models import CompilerFacts, Diagnostic, Fix
 from .numeric_casts import cast_integer_arg_to_expected
 from ..rule_helpers import (
     has_line_comment as _has_line_comment,
@@ -30,6 +30,10 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
+from ..versions import VyperVersion, exact_version, infer_pragma
+
+
+_BLUEPRINT_HEADER_DEFAULT = VyperVersion("0.4.0b1")
 
 
 def _constructor_deploy(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
@@ -861,13 +865,40 @@ def _blueprint_default_calls(
                 yield tokens[i].start[0], tokens[right + 1:close + 1]
 
 
+def source_uses_blueprint_header(
+    source: str, facts: CompilerFacts, *, source_floor: VyperVersion | None = None
+) -> bool:
+    pragma_version = exact_version(infer_pragma(source.removeprefix("\ufeff")))
+    if pragma_version is not None:
+        return pragma_version >= _BLUEPRINT_HEADER_DEFAULT
+    version = facts.resolved_compiler_version
+    if version is None or version < _BLUEPRINT_HEADER_DEFAULT:
+        return False
+    if facts.compiler_authority == "explicit-executable" or (
+        source_floor is not None and source_floor >= _BLUEPRINT_HEADER_DEFAULT
+    ):
+        return True
+    versions = facts.locked_compiler_versions
+    return (
+        facts.compiler_authority == "project-lock"
+        and version in versions
+        and min(versions) >= _BLUEPRINT_HEADER_DEFAULT
+    )
+
+
 def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
+    if source.isascii() and "create_from_blueprint" not in source:
+        return source, [], []
+    facts = rule_context.compiler_facts
+    if facts.blueprint_consumers_use_header or source_uses_blueprint_header(
+        rule_context.original_source or source, facts
+    ):
+        return source, [], []
+
     diagnostics: list[Diagnostic] = []
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
-    if source.isascii() and "create_from_blueprint" not in source:
-        return source, fixes, diagnostics
     lexical_source = lone_cr_as_lf(source)
     offsets = rule_context.with_source(lexical_source).line_offsets
     for line, tokens in _blueprint_default_calls(lexical_source, offsets):

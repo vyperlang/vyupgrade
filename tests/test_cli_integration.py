@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import signal
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 from uv import find_uv_bin
 
-from vyupgrade import __version__
+from vyupgrade import __version__, engine
 from vyupgrade.cli import main
 from vyupgrade.compiler import (
     CompileResult,
@@ -333,6 +334,90 @@ records: HashMap[address, Record]
     assert contract.read_text(encoding="utf-8") == source.replace(
         "# @version 0.3.10", "#pragma version 0.4.3", 1
     )
+
+
+@pytest.mark.parametrize("compiler_selection", ["explicit", "locked", "edited-lock", "range"])
+def test_real_blueprint_offset_with_broad_pragma(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compiler_selection: str
+) -> None:
+    contract = tmp_path / "factory.vy"
+    factory = """\
+@external
+def make(blueprint: address) -> address:
+    return create_from_blueprint(blueprint)
+"""
+    contract.write_text(f"#pragma version >=0.3.10,<0.5.0\n\n{factory}", encoding="utf-8")
+    args = [str(contract), "--target-version", "0.4.3", "--write"]
+    if compiler_selection == "explicit":
+        executable = tmp_path / "vyper"
+        executable.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(str(find_uv_bin()))} run --no-project '
+            '--with vyper==0.4.3 vyper "$@"\n',
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+        args.extend(["--source-vyper", str(executable)])
+    elif compiler_selection in {"locked", "edited-lock"}:
+        (tmp_path / "pyproject.toml").write_text(
+            '[project]\nname = "blueprint-factory"\nversion = "0.1.0"\n'
+            'requires-python = ">=3.11"\ndependencies = ["vyper==0.4.3"]\n',
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [find_uv_bin(), "lock", "--project", str(tmp_path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        if compiler_selection == "edited-lock":
+            lockfile = tmp_path / "uv.lock"
+
+            def compile_then_edit_lock(path: Path, config: Config, version: str | None) -> CompileResult:
+                result = compile_source_file(path, config, version)
+                with lockfile.open("a", encoding="utf-8") as file:
+                    file.write("\n# Updated after the source compile\n")
+                return result
+
+            monkeypatch.setattr(engine, "compile_source_file", compile_then_edit_lock)
+    else:
+        factory = factory.replace("(blueprint)", "(blueprint, code_offset=0)")
+
+    assert main(args) == 0
+    assert contract.read_text(encoding="utf-8") == f"#pragma version 0.4.3\n\n{factory}"
+
+
+@pytest.mark.parametrize(
+    ("consumer_version", "offset"),
+    [
+        ("0.4.3", ""),
+        (">=0.3.10,==0.4.3", ""),
+        (">=0.4.0,<0.5.0", ""),
+        (">=0.3.10,<0.5.0", ", code_offset=0"),
+    ],
+)
+def test_real_blueprint_dependency_uses_consumer_compiler(
+    tmp_path: Path, consumer_version: str, offset: str
+) -> None:
+    contract = tmp_path / "main.vy"
+    (tmp_path / "factory.vy").write_text(
+        "#pragma version >=0.3.10,<0.5.0\n"
+        "@external\ndef make(blueprint: address) -> address:\n"
+        "    return create_from_blueprint(blueprint)\n",
+        encoding="utf-8",
+    )
+    contract.write_text(
+        f"#pragma version {consumer_version}\nimport factory\nexports: factory.make\n",
+        encoding="utf-8",
+    )
+    exported = tmp_path / "exported"
+
+    assert main([
+        str(contract), "--target-version", "0.4.3", "--write",
+        "--include-dependencies", "--closure-output", str(exported),
+    ]) == 0
+    assert f"return create_from_blueprint(blueprint{offset})\n" in (
+        exported / "factory.vy"
+    ).read_text(encoding="utf-8")
 
 
 def test_real_compiler_nested_array_layouts_are_comparable(tmp_path: Path) -> None:

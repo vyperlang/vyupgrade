@@ -38,6 +38,7 @@ from .models import (
     TargetFailureOrigin,
     ValidationAttestation,
 )
+from .rule_groups.data_lifecycle import source_uses_blueprint_header
 from .rule_groups.interface_wildcards import plan_interface_wildcards
 from .rule_registry import is_enabled
 from .rules import RULE_CHANGES, apply_rules
@@ -48,6 +49,8 @@ from .versions import (
     compiler_version_for_spec,
     default_evm_version_for_spec,
     infer_pragma,
+    minimum_satisfying_version,
+    parse_public_version,
 )
 
 
@@ -193,6 +196,18 @@ def prepare_migrations(
             ],
             config,
         )
+    consumer_roots = {root.resolve() for request in request_list for root in request.consumer_roots}
+    modern_blueprint_consumers = {
+        request.path.resolve()
+        for request, _, source_version, source_compile in compilations
+        if request.path.resolve() in consumer_roots
+        and source_compile.status in {"passed", "degraded"}
+        and source_uses_blueprint_header(
+            request.original,
+            _source_compiler_facts(source_compile),
+            source_floor=minimum_satisfying_version(source_version),
+        )
+    }
     files: list[MigrationFile] = []
     for request, attempt, source_version, source_compile in compilations:
         contextual_validation = request.role == "dependency"
@@ -200,9 +215,11 @@ def prepare_migrations(
             attempt.compiler_label if attempt is not None else None
         )
         file_config = replace(config, source_version=source_version, source_ast=None)
-        facts = CompilerFacts.from_artifacts(
-            source_compile.artifacts if source_compile.status in {"passed", "degraded"} else None
-        )
+        facts = _source_compiler_facts(source_compile)
+        if contextual_validation and request.consumer_roots and all(
+            root.resolve() in modern_blueprint_consumers for root in request.consumer_roots
+        ):
+            facts = replace(facts, blueprint_consumers_use_header=True)
         interface_wildcards = wildcard_plans.get(request.path.resolve())
         if interface_wildcards is None:
             rewrite = apply_rules(request.original, file_config, request.path, compiler_facts=facts)
@@ -508,6 +525,18 @@ def _check_shared_target(
         raise OverlayLayoutConflictError(
             f"cannot export a shared closure for {path}: validation artifacts differ from the isolated project compile"
         )
+
+
+def _source_compiler_facts(result: CompileResult) -> CompilerFacts:
+    if result.status not in {"passed", "degraded"}:
+        return CompilerFacts()
+    context = result.dependency_context
+    return CompilerFacts.from_artifacts(
+        result.artifacts,
+        resolved_compiler_version=parse_public_version(result.resolved_compiler),
+        compiler_authority=result.compiler_authority,
+        locked_compiler_versions=context.locked_compiler_versions if context else frozenset(),
+    )
 
 
 def _compile_source(

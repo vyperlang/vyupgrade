@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from .compiler import ImportClosure
+    from .versions import VyperVersion
 
 
 FailureOrigin = Literal[
@@ -209,6 +210,7 @@ class DependencyContext:
     python_constraint: str | None = None
     declared_sources: tuple[ContentIdentity, ...] = ()
     resolved_packages: tuple[ResolvedPackage, ...] = ()
+    locked_compiler_versions: frozenset[VyperVersion] = field(default=frozenset(), compare=False)
 
     def to_json_obj(self) -> dict[str, object]:
         return {
@@ -418,14 +420,32 @@ class CompilerFacts:
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    resolved_compiler_version: VyperVersion | None = None
+    compiler_authority: CompilerAuthority | None = None
+    locked_compiler_versions: frozenset[VyperVersion] = frozenset()
+    blueprint_consumers_use_header: bool = False
 
     @classmethod
-    def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
+    def from_artifacts(
+        cls,
+        artifacts: dict[str, object] | None,
+        *,
+        resolved_compiler_version: VyperVersion | None = None,
+        compiler_authority: CompilerAuthority | None = None,
+        locked_compiler_versions: frozenset[VyperVersion] = frozenset(),
+    ) -> CompilerFacts:
         def output(name: str) -> dict[str, Any] | None:
             value = artifacts.get(name) if artifacts else None
             return value if isinstance(value, dict) else None
 
-        return cls(output("ast"), output("annotated_ast"), output("external_calls_v1"))
+        return cls(
+            ast=output("ast"),
+            annotated_ast=output("annotated_ast"),
+            external_calls=output("external_calls_v1"),
+            resolved_compiler_version=resolved_compiler_version,
+            compiler_authority=compiler_authority,
+            locked_compiler_versions=locked_compiler_versions,
+        )
 
 
 @dataclass
