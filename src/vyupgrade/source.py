@@ -39,22 +39,27 @@ def lone_cr_as_lf(source: str) -> str:
     return _LONE_CR.sub("\n", source) if "\r" in source else source
 
 
-def logical_statement_tokens(source: str) -> Iterator[list[tokenize.TokenInfo]]:
-    """Yield the code tokens of each complete logical statement."""
-    statement = []
+def source_tokens(source: str) -> Iterator[tokenize.TokenInfo]:
+    """Yield tokens until the end of the source or its first lexical error."""
     try:
-        for token in tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(source)).readline):
-            if token.type == tokenize.NEWLINE:
-                if statement:
-                    yield statement
-                    statement = []
-            elif token.type not in {
-                tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER,
-            }:
-                statement.append(token)
+        yield from tokenize.generate_tokens(io.StringIO(lone_cr_as_lf(source)).readline)
     except (IndentationError, tokenize.TokenError):
         # Rule-only callers may supply incomplete source.
         return
+
+
+def logical_statement_tokens(source: str) -> Iterator[list[tokenize.TokenInfo]]:
+    """Yield the code tokens of each complete logical statement."""
+    statement = []
+    for token in source_tokens(source):
+        if token.type == tokenize.NEWLINE:
+            if statement:
+                yield statement
+                statement = []
+        elif token.type not in {
+            tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER,
+        }:
+            statement.append(token)
 
 
 def logical_statements(source: str) -> Iterator[tuple[tokenize.TokenInfo, tokenize.TokenInfo]]:

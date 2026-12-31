@@ -615,6 +615,25 @@ def test_write_mode_validates_against_target_compiler(tmp_path: Path) -> None:
     assert data["files"][0]["validation"]["target_compile"] == "passed"
 
 
+@pytest.mark.parametrize(
+    ("version", "pragmas", "expected_code"),
+    [
+        ("0.4.1", "# pragma venom", 0),
+        ("0.4.1", "# pragma venom\n# pragma experimental-codegen", 2),
+        ("0.4.2", "# pragma venom", 2),
+    ],
+)
+def test_real_compilers_accept_only_valid_venom_pragmas(
+    tmp_path: Path, version: str, pragmas: str, expected_code: int
+) -> None:
+    contract = tmp_path / "Venom.vy"
+    source = f"# pragma version {version}\n{pragmas}\n@external\ndef f() -> uint256:\n    return 1\n"
+    contract.write_text(source)
+
+    assert main([str(contract), "--write", "--target-version", "0.4.3"]) == expected_code
+    assert (contract.read_text() == source) is (expected_code != 0)
+
+
 def test_target_validation_uses_rewritten_import_overlay(tmp_path: Path) -> None:
     (tmp_path / "lib.vy").write_text(
         """# pragma version 0.4.0

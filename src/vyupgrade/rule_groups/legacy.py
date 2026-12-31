@@ -34,6 +34,7 @@ from ..source import (
     find_matching,
     line_number,
     logical_statement_tokens,
+    source_tokens,
     split_top_level_args,
     span_is_code,
 )
@@ -67,6 +68,25 @@ def _pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]
         pragma = f"#pragma version {config.target_version}"
         edits.append(TextEdit(0, 0, pragma + newline))
         fixes.append(Fix("VY001", 1, "added version pragma", "", pragma))
+    return apply_edits(source, edits), fixes, []
+
+
+def _venom_pragma(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
+    source = rule_context.source
+    edits: list[TextEdit] = []
+    fixes: list[Fix] = []
+    for token in source_tokens(source):
+        if token.type != tokenize.COMMENT:
+            continue
+        match = re.fullmatch(r"#\s*pragma \s*(venom)\s*", token.string)
+        if match is None:
+            continue
+        line, column = token.start
+        start = rule_context.line_offsets[line - 1] + column
+        edit = TextEdit(match.start(1), match.end(1), "experimental-codegen")
+        edits.append(TextEdit(start + edit.start, start + edit.end, edit.replacement))
+        after = apply_edits(token.string, [edit])
+        fixes.append(Fix("VY134", line, "renamed venom pragma", token.string, after))
     return apply_edits(source, edits), fixes, []
 
 
@@ -1108,6 +1128,7 @@ EARLY_RULES = (
         runner=_ascii_string_literals,
         changes=(crossing("VY224", (0, 4, 0)), crossing("VYD024", (0, 4, 0))),
     ),
+    Rule("venom_pragma", runner=_venom_pragma, changes=(crossing("VY134", (0, 4, 2)),)),
     Rule("pragma", runner=_pragma, changes=(target_update("VY001", (0, 3, 10)),)),
     Rule("legacy_decorators", runner=_legacy_decorators, changes=(target_floor("VY201", (0, 2, 1)),)),
     Rule("legacy_type_units", runner=_legacy_type_units, changes=(target_floor("VY202", (0, 2, 1)),)),

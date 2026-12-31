@@ -112,6 +112,7 @@ modern Python interpreter.
 
 - `module.__at__()` casts added: no-op. Existing interface cast syntax is not
   mechanically equivalent in the general case.
+- `#pragma venom` alias added: no-op. `#pragma experimental-codegen` remains valid.
 
 ### v0.4.1b1
 
@@ -158,6 +159,8 @@ modern Python interpreter.
 
 - Decimal `sqrt` moved into `math`: `VY100` rewrites `sqrt(x)` to
   `math.sqrt(x)` and inserts `import math`.
+- `#pragma venom` renamed: `VY134` rewrites it to `#pragma experimental-codegen`,
+  which has the same meaning in every version that accepts either spelling.
 - Deprecated bitwise builtins removed: `VY110` rewrites `bitwise_and`,
   `bitwise_or`, `bitwise_xor`, and `bitwise_not` to operators. `VY111`
   rewrites `shift(x, N)` with a literal or constant amount to `x << N` or

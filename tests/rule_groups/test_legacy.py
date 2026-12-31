@@ -360,6 +360,49 @@ x: uint256
     assert [fix.line for fix in result.fixes if fix.rule == "VY001"] == [1, 2]
 
 
+@pytest.mark.parametrize("newline", ["\r", "\r\n", "\n"])
+def test_venom_pragma_is_renamed_in_comments_only(config, newline) -> None:
+    source = '''#pragma version 0.4.1
+{first}
+"""
+# pragma venom
+"""
+NOTE: constant(String[20]) = "# pragma venom"
+x: uint256  {trailing}
+def f():
+    {indented}
+    pass
+# pragma venom-experimental
+# pragma venomous
+# a pragma venom
+'''
+    before = source.format(first="# pragma venom", trailing="#pragma venom", indented="#  pragma  venom ")
+    after = source.format(
+        first="# pragma experimental-codegen",
+        trailing="#pragma experimental-codegen",
+        indented="#  pragma  experimental-codegen ",
+    )
+    options = config(select=frozenset({"VY134"}))
+
+    result = apply_rules(before.replace("\n", newline), options)
+
+    assert result.source == after.replace("\n", newline)
+    assert [(fix.rule, fix.line) for fix in result.fixes] == [("VY134", 2), ("VY134", 7), ("VY134", 9)]
+    assert apply_rules(result.source, options).source == result.source
+
+
+@pytest.mark.parametrize(
+    ("source_version", "target_version"),
+    [("0.4.1", "0.4.1"), ("0.4.2", "0.4.3"), ("0.4.3", "0.5.0b2")],
+)
+def test_venom_pragma_is_kept_when_0_4_2_is_not_crossed(config, source_version, target_version) -> None:
+    source = f"#pragma version {source_version}\n# pragma venom\n"
+
+    result = apply_rules(source, config(target_version=target_version))
+
+    assert "# pragma venom\n" in result.source
+
+
 def test_legacy_0_2_1_syntax_rewrites_are_granular(config) -> None:
     source = """# @version 0.2.1
 Transfer: event({_from: indexed(address), _to: indexed(address), _value: uint256})

@@ -423,6 +423,20 @@ Release: <https://github.com/vyperlang/vyper/releases/tag/v0.4.1b2>
   token: erc20 = erc20.__at__(addr)
   ```
 
+- `#pragma venom` added as an alias for `#pragma experimental-codegen`. [#4337](https://github.com/vyperlang/vyper/pull/4337)
+
+  Before:
+
+  ```vyper
+  #pragma experimental-codegen
+  ```
+
+  After:
+
+  ```vyper
+  #pragma venom
+  ```
+
 ### v0.4.1b1
 
 Release: <https://github.com/vyperlang/vyper/releases/tag/v0.4.1b1>
@@ -734,6 +748,19 @@ Release: <https://github.com/vyperlang/vyper/releases/tag/v0.4.2>
   ~x
   x << n
   x >> n
+  ```
+- `#pragma venom` renamed to `#pragma venom-experimental`; `#pragma experimental-codegen` remains valid. [#4662](https://github.com/vyperlang/vyper/pull/4662)
+
+  Before:
+
+  ```vyper
+  #pragma venom
+  ```
+
+  After:
+
+  ```vyper
+  #pragma experimental-codegen
   ```
 - `raw_create()` builtin added for deploying arbitrary initcode. [#4204](https://github.com/vyperlang/vyper/pull/4204)
 
