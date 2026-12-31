@@ -154,6 +154,13 @@ def divided_bound() -> int128:
     for i in range(N / 2):
         total += convert(i + 5, int128)
     return total
+
+@external
+def last_index() -> uint256:
+    for i in range(N):
+        if i + 1 == N:
+            return i
+    return 0
 """)
     for signature, arguments, expected in [
         ("scaled(int128)", (3,), 24),
@@ -162,6 +169,7 @@ def divided_bound() -> int128:
         ("wide_signed()", (), 2**256 - 8),
         ("two_types()", (), 58),
         ("divided_bound()", (), 11),
+        ("last_index()", (), 3),
     ]:
         assert [_outcome(d, signature, *arguments) for d in deployments] == [expected] * 2
 

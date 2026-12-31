@@ -687,6 +687,7 @@ def f(flag: bool):
     for i in range(MAX_SKIP_TICKS + 1):
         assert i < MAX_SKIP_TICKS
         assert flag and i < MAX_SKIP_TICKS
+        assert i + 1 != MAX_SKIP_TICKS
 """
 
     first = apply_rules(source, config())
@@ -698,6 +699,7 @@ def f(flag: bool):
     )
     assert "assert i < convert(MAX_SKIP_TICKS, uint256)" in first.source
     assert "assert flag and i < convert(MAX_SKIP_TICKS, uint256)" in first.source
+    assert "assert i + 1 != convert(MAX_SKIP_TICKS, uint256)" in first.source
     assert "convert(i, int256)" not in first.source
     assert second.source == first.source
 

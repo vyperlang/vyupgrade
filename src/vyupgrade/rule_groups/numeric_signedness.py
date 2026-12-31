@@ -232,7 +232,7 @@ def _mixed_signed_unsigned_arithmetic(
                     None
                     if comparison_peer is not None
                     else _unsigned_name_signed_arithmetic_target_type(
-                        local_expr, name, lhs_type, vars_for_line, facts
+                        local_expr, name, lhs_type, vars_for_line, facts, constant_values
                     )
                 )
                 target_type = (
@@ -307,7 +307,7 @@ def _mixed_signed_unsigned_arithmetic(
                     None
                     if _comparison_peer(comparison_expr, name) is not None
                     else _unsigned_name_signed_arithmetic_target_type(
-                        local_expr, name, lhs_type, vars_for_line, facts
+                        local_expr, name, lhs_type, vars_for_line, facts, constant_values
                     )
                 )
                 division_target = _unsigned_name_signed_division_target_type(
@@ -1120,7 +1120,12 @@ def _unsigned_name_signed_division_target_type(
 
 
 def _unsigned_name_signed_arithmetic_target_type(
-    expr: str, name: str, lhs_type: str | None, vars_for_line: dict[str, str], facts: SourceFacts
+    expr: str,
+    name: str,
+    lhs_type: str | None,
+    vars_for_line: dict[str, str],
+    facts: SourceFacts,
+    constant_values: dict[str, int],
 ) -> str | None:
     expr = expr.strip()
     if not re.search(rf"\b{re.escape(name)}\b", expr):
@@ -1128,7 +1133,7 @@ def _unsigned_name_signed_arithmetic_target_type(
     if _is_signed_integer_type(lhs_type):
         return normalize_type(lhs_type)
     comparison_type = _unsigned_name_signed_comparison_expression_type(
-        expr, name, vars_for_line, facts
+        expr, name, vars_for_line, facts, constant_values
     )
     if comparison_type is not None:
         return comparison_type
@@ -1136,7 +1141,11 @@ def _unsigned_name_signed_arithmetic_target_type(
 
 
 def _unsigned_name_signed_comparison_expression_type(
-    expr: str, name: str, vars_for_line: dict[str, str], facts: SourceFacts
+    expr: str,
+    name: str,
+    vars_for_line: dict[str, str],
+    facts: SourceFacts,
+    constant_values: dict[str, int],
 ) -> str | None:
     expr = expr.strip().removesuffix(":").strip()
     expr = re.sub(r"^(?:if|elif|assert|return)\s+", "", expr)
@@ -1145,7 +1154,7 @@ def _unsigned_name_signed_comparison_expression_type(
             for part in expr.split(separator):
                 if re.search(rf"\b{re.escape(name)}\b", part):
                     target_type = _unsigned_name_signed_comparison_expression_type(
-                        part, name, vars_for_line, facts
+                        part, name, vars_for_line, facts, constant_values
                     )
                     if target_type is not None:
                         return target_type
@@ -1158,6 +1167,11 @@ def _unsigned_name_signed_comparison_expression_type(
     elif re.search(rf"\b{re.escape(name)}\b", right):
         candidate = left
     else:
+        return None
+    if candidate in constant_values and _integer_value_fits_type(
+        constant_values[candidate], vars_for_line[name]
+    ):
+        # The signed-name pass casts this constant to the other operand's type.
         return None
     candidate_type = infer_expr_type(candidate, vars_for_line, facts)
     return normalize_type(candidate_type) if _is_signed_integer_type(candidate_type) else None
