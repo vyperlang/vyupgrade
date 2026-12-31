@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+from vyupgrade.models import CompilerFacts, IntegerConstant, LoopType
 from vyupgrade.rules import apply_rules
 
 
@@ -687,7 +690,6 @@ def f(flag: bool):
     for i in range(MAX_SKIP_TICKS + 1):
         assert i < MAX_SKIP_TICKS
         assert flag and i < MAX_SKIP_TICKS
-        assert i + 1 != MAX_SKIP_TICKS
 """
 
     first = apply_rules(source, config())
@@ -699,7 +701,6 @@ def f(flag: bool):
     )
     assert "assert i < convert(MAX_SKIP_TICKS, uint256)" in first.source
     assert "assert flag and i < convert(MAX_SKIP_TICKS, uint256)" in first.source
-    assert "assert i + 1 != convert(MAX_SKIP_TICKS, uint256)" in first.source
     assert "convert(i, int256)" not in first.source
     assert second.source == first.source
 
@@ -1145,6 +1146,48 @@ def f(amounts: uint256[N_COINS], deposit: bool):
     assert result.source.count("for k: int128 in range(N_COINS):") == 3
     assert "xp[convert(k, uint256)] += amounts[convert(k, uint256)]" in result.source
     assert "for k: uint256 in range(convert(N_COINS, uint256)-1, bound=2):" in result.source
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("assert i + 1 == N", "assert i + 1 == convert(N, int128)"),
+        ("assert N - 1 != i", "assert convert(N - 1, int128) != i"),
+        ("assert i == N - 3", "assert i == -1"),
+        ("assert i == N + S", "assert i == 5"),
+        ("assert i == S - 1", "assert i == S - 1"),
+        ("assert (i == 0) == (x == N)", "assert (i == 0) == (x == N)"),
+        ("assert i == \\\n            N", "assert i == \\\n            convert(N, int128)"),
+        ("log L(i + N)", "log L(value=i + convert(N, int128))"),
+        ("total += xs[i + 1]", "total += xs[i + 1]"),
+        ("total += xs[unsafe_sub(k, i)]", "total += xs[unsafe_sub(k, i)]"),
+        ("total = max(i, N)", "total = max(i, convert(N, int128))"),
+        ("assert i + 1 == N, unparsed text", "assert i + 1 == N, unparsed text"),
+    ],
+)
+def test_compiler_typed_counter_is_never_cast(config, statement: str, expected: str) -> None:
+    source = f"""# @version 0.3.1
+event L:
+    value: int128
+N: constant(uint256) = 2
+S: constant(int128) = 3
+
+@external
+def f(x: uint256, k: int128) -> int128:
+    total: int128 = 0
+    xs: int128[8] = empty(int128[8])
+    for i in range(4):
+        {statement}
+    return total
+"""
+    facts = CompilerFacts(
+        loop_types=(LoopType("f", "i", "int128", (4,)),),
+        integer_constants={"N": IntegerConstant("uint256", 2), "S": IntegerConstant("int128", 3)},
+    )
+
+    result = apply_rules(source, config(target_version="0.5.0b3"), compiler_facts=facts).source
+
+    assert f"    for i: int128 in range(4):\n        {expected}\n" in result
 
 
 def test_unsafe_sub_array_index_operands_cast_to_unsigned_context(config) -> None:

@@ -31,6 +31,13 @@ def line_offsets(source: str) -> list[int]:
     return [0, *(match.end() for match in re.finditer(r"\r\n|[\r\n]", source))]
 
 
+def ast_offset(text: str, offsets: list[int], row: int, byte_column: int) -> int:
+    """Translate a Python AST position into an offset in the parsed text."""
+    start = offsets[row - 1]
+    line = text[start : start + byte_column].encode("utf-8")
+    return start + len(line[:byte_column].decode("utf-8"))
+
+
 def lone_cr_as_lf(source: str) -> str:
     """Spell Vyper's CR-only line breaks as LF, which tokenize requires.
 

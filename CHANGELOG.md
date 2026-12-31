@@ -5,9 +5,9 @@
 - Take range loop counter types from the source compiler when it is older than
   `0.4.0` and records them (`VY070`). A constant bound of another type becomes
   its value, as in `for i: uint256 in range(4)`.
-- Cast only the constant when an unsigned loop counter inside arithmetic is
-  compared with a signed constant that fits its type (`VY052`). Both sides used
-  to be cast, in opposite directions.
+- In those loops, cast the constant next to a counter to the counter's type and
+  never the counter (`VY052`), as in `i + 1 == convert(N, int128)`. A constant
+  expression that doesn't fit its declared type becomes its value.
 
 ## 0.11.0 - 2026-11-18
 

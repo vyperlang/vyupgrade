@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import importlib
 import importlib.metadata
@@ -366,6 +367,22 @@ def _legacy_source_sha256(compiler_data):
     return hashlib.sha256(source[:-1].encode("utf-8")).hexdigest()
 
 
+def _integer_constants(compiler_data):
+    from vyper import ast as vy_ast
+    from vyper.ast import folding
+
+    # The compiler drops constant declarations from its own folded module.
+    module = copy.deepcopy(compiler_data.vyper_module)
+    folding.fold(module)
+    constants = {}
+    for node in module.get_children():
+        if hasattr(node, "annotation") and isinstance(node.value, vy_ast.Int):
+            # Vyper up to 0.3.1 keeps the constant(...) wrapper in the annotation.
+            declared = node.annotation.get("args") or [node.annotation]
+            constants[node.target.id] = {"type": declared[0].id, "value": node.value.value}
+    return constants
+
+
 def _loop_types(compiler_data):
     from vyper import ast as vy_ast
 
@@ -389,7 +406,11 @@ def _loop_types(compiler_data):
                 ],
             }
         )
-    return {"source_sha256sum": _legacy_source_sha256(compiler_data), "loops": loops}
+    return {
+        "source_sha256sum": _legacy_source_sha256(compiler_data),
+        "loops": loops,
+        "integer_constants": _integer_constants(compiler_data),
+    }
 
 
 def _external_calls_0310(compiler_data):

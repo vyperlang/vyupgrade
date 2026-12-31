@@ -17,12 +17,14 @@ from ..rule_helpers import (
 from ..source import (
     TextEdit,
     apply_edits,
+    ast_offset,
     find_matching,
     line_number,
     logical_statements,
     split_top_level_arg_spans,
     span_is_code,
 )
+from .numeric_types import integer_value_fits_type
 
 _INTEGER_BITS = "|".join(str(bits) for bits in range(8, 257, 8))
 _SIGNED_INTEGER_TYPE = rf"int(?:{_INTEGER_BITS})"
@@ -55,7 +57,7 @@ def _constant_integer_decl_casts(
         if actual_type is not None and normalize_type(actual_type) == expected_type:
             continue
         folded = eval_integer_constant_expr(value, integer_constant_values(source, rule_context.compiler_facts.ast))
-        if folded is None or not _integer_value_fits_type(folded, expected_type):
+        if folded is None or not integer_value_fits_type(folded, expected_type):
             continue
         before = match.group(0)
         after = f"{match.group('indent')}{match.group('name')}: constant({expected_type}) = {folded}{match.group('comment')}"
@@ -70,16 +72,6 @@ def _constant_integer_decl_casts(
             )
         )
     return apply_edits(source, edits), fixes, []
-
-
-def _integer_value_fits_type(value: int, type_name: str) -> bool:
-    match = re.fullmatch(r"(u?)int(\d+)", type_name)
-    if match is None:
-        return False
-    bits = int(match.group(2))
-    if match.group(1):
-        return 0 <= value < 2**bits
-    return -(2 ** (bits - 1)) <= value < 2 ** (bits - 1)
 
 
 def _constant_exponent_literals_context(
@@ -202,12 +194,10 @@ def _statement_arithmetic_spans(
         tree = ast.parse(statement)
     except (SyntaxError, ValueError, RecursionError):
         return
-    lines = statement.splitlines(keepends=True)
     offsets = line_offsets(statement)
 
     def offset(row: int, byte_column: int) -> int:
-        prefix = lines[row - 1].encode("utf-8")[:byte_column]
-        return start + offsets[row - 1] + len(prefix.decode("utf-8"))
+        return start + ast_offset(statement, offsets, row, byte_column)
 
     contexts: dict[ast.AST, str] = {}
     for node in ast.walk(tree):
@@ -274,7 +264,7 @@ def _signed_boundary_literal_replacement(type_name: str, expr: str) -> str | Non
     if not re.fullmatch(r"[0-9_()\s+*/%\-]+", expr):
         return None
     value = eval_integer_constant_expr(expr, {})
-    if value is None or not _integer_value_fits_type(value, type_name):
+    if value is None or not integer_value_fits_type(value, type_name):
         return None
     if value == -(2 ** (bits - 1)):
         return f"min_value({type_name})"

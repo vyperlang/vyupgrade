@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import tokenize
-from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ..analysis import (
@@ -24,11 +23,11 @@ from ..source import (
     apply_edits,
     find_matching,
     line_number,
-    logical_statement_tokens,
     split_top_level_arg_spans,
     split_top_level_args,
     span_is_code,
 )
+from .compiler_loops import compiler_loops
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
     is_unsigned_integer_type as _is_unsigned_integer_type,
@@ -41,84 +40,57 @@ class _FlagMemberList:
     replacement: str
 
 
-@dataclass(frozen=True)
-class _LoopHeader:
-    function: str
-    tokens: list[tokenize.TokenInfo]
-
-    @property
-    def counter(self) -> tokenize.TokenInfo:
-        return self.tokens[1]
-
-    @property
-    def is_untyped_range(self) -> bool:
-        return [token.string for token in self.tokens[2:5]] == ["in", "range", "("]
-
-    @property
-    def colon(self) -> tokenize.TokenInfo:
-        return next(token for token in self.tokens if token.string == ":")
-
-    @property
-    def range_arguments(self) -> list[list[tokenize.TokenInfo]]:
-        arguments: list[list[tokenize.TokenInfo]] = [[]]
-        depth = 0
-        for token in self.tokens[5:]:
-            if token.string in {"(", "["}:
-                depth += 1
-            elif token.string in {")", "]"}:
-                depth -= 1
-            if depth < 0:
-                break
-            if token.string == "," and not depth:
-                arguments.append([])
-            else:
-                arguments[-1].append(token)
-        return arguments
-
-
-def _loop_headers(source: str) -> Iterator[_LoopHeader]:
-    function = ""
-    for tokens in logical_statement_tokens(source):
-        if tokens[0].string == "def":
-            function = tokens[1].string
-        elif tokens[0].string == "for":
-            yield _LoopHeader(function, tokens)
+def _range_arguments(header: list[tokenize.TokenInfo]) -> list[list[tokenize.TokenInfo]]:
+    arguments: list[list[tokenize.TokenInfo]] = [[]]
+    depth = 0
+    for token in header[5:]:
+        if token.string in {"(", "["}:
+            depth += 1
+        elif token.string in {")", "]"}:
+            depth -= 1
+        if depth < 0:
+            break
+        if token.string == "," and not depth:
+            arguments.append([])
+        else:
+            arguments[-1].append(token)
+    return arguments
 
 
 def _compiler_typed_range_loops(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    loops = rule_context.compiler_facts.loop_types
-    headers = list(_loop_headers(source))
-    if loops is None or [(header.function, header.counter.string) for header in headers] != [
-        (loop.function, loop.counter) for loop in loops
-    ]:
-        return source, [], []
 
     def offset(position: tuple[int, int]) -> int:
         row, column = position
         return rule_context.line_offsets[row - 1] + column
 
+    constants = rule_context.compiler_facts.integer_constants
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
-    for header, loop in zip(headers, loops, strict=True):
-        if loop.type is None or not header.is_untyped_range:
+    for loop in compiler_loops(rule_context):
+        counter_type = loop.evidence.type
+        if counter_type is None or not loop.follows_counter("in", "range", "("):
             continue
-        line = header.counter.start[0]
-        start = offset(header.tokens[0].start)
-        variables = rule_context.facts.vars_at_line(line)
-        counter_end = offset(header.counter.end)
-        header_edits = [TextEdit(counter_end, counter_end, f": {loop.type}")]
-        for argument, value in zip(header.range_arguments, loop.bounds, strict=False):
+        line = loop.counter.start[0]
+        start = offset(loop.header[0].start)
+        end = offset(loop.header[-1].end)
+        counter_end = offset(loop.counter.end)
+        header_edits = [TextEdit(counter_end, counter_end, f": {counter_type}")]
+        for argument, value in zip(_range_arguments(loop.header), loop.evidence.bounds, strict=False):
             # Old compilers fold a constant bound to a number without a type, so
             # its declared type need not be the counter's.
-            types = {normalize_type(variables.get(token.string, "")) for token in argument}
-            if value is not None and any(is_integer_type(t) and t != loop.type for t in types):
+            types = {
+                constants[token.string].type if token.string in constants else token.string
+                for token in argument
+            }
+            if value is not None and any(
+                is_integer_type(type_name) and type_name != counter_type for type_name in types
+            ):
                 header_edits.append(
                     TextEdit(offset(argument[0].start), offset(argument[-1].end), str(value))
                 )
-        end = offset(header.colon.end)
         before = source[start:end]
         after = apply_edits(
             before,
@@ -126,7 +98,7 @@ def _compiler_typed_range_loops(
         )
         edits.append(TextEdit(start, end, after))
         fixes.append(
-            Fix("VY070", line, f"added {loop.type} loop variable type", before, after)
+            Fix("VY070", line, f"added {counter_type} loop variable type", before, after)
         )
     return apply_edits(source, edits), fixes, []
 

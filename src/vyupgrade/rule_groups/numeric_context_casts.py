@@ -26,6 +26,7 @@ from ..source import (
 )
 from .external_call_helpers import external_call_matches
 from .legacy_call_helpers import iter_calls
+from .compiler_loops import counter_operands
 from .numeric_casts import (
     cast_integer_arg_to_exact_expected,
     cast_integer_arg_to_expected,
@@ -346,6 +347,7 @@ def _unsafe_subscript_index_arguments(
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
     mask = rule_context.code_mask
+    counters = counter_operands(rule_context)
     for _match, open_index, _close, raw_args in iter_calls(source, "unsafe_sub", mask):
         line_no = line_number(source, open_index)
         vars_for_line = facts.vars_at_line(line_no)
@@ -362,7 +364,10 @@ def _unsafe_subscript_index_arguments(
             ):
                 continue
             replacement = f"convert({arg.strip()}, {target_type})"
-            edits.append(TextEdit(open_index + 1 + start, open_index + 1 + end, replacement))
+            edit = TextEdit(open_index + 1 + start, open_index + 1 + end, replacement)
+            if counters.settles(edit):
+                continue
+            edits.append(edit)
             fixes.append(
                 Fix(
                     "VY052",

@@ -29,8 +29,10 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
+from .compiler_loops import counter_operands
 from .numeric_casts import inside_convert_call
 from .numeric_types import (
+    integer_value_fits_type,
     is_signed_integer_type as _is_signed_integer_type,
     is_unsigned_integer_type as _is_unsigned_integer_type,
 )
@@ -149,7 +151,7 @@ def _mixed_signed_unsigned_arithmetic(
                     or (
                         name in constant_values
                         and comparison_target is not None
-                        and not _integer_value_fits_type(
+                        and not integer_value_fits_type(
                             constant_values[name], comparison_target
                         )
                     )
@@ -215,7 +217,7 @@ def _mixed_signed_unsigned_arithmetic(
                     comparison_peer in constant_values
                     and comparison_peer in facts.global_vars
                     and _is_signed_integer_type(vars_for_line.get(comparison_peer))
-                    and _integer_value_fits_type(
+                    and integer_value_fits_type(
                         constant_values[comparison_peer], loop_type
                     )
                 ):
@@ -232,7 +234,7 @@ def _mixed_signed_unsigned_arithmetic(
                     None
                     if comparison_peer is not None
                     else _unsigned_name_signed_arithmetic_target_type(
-                        local_expr, name, lhs_type, vars_for_line, facts, constant_values
+                        local_expr, name, lhs_type, vars_for_line, facts
                     )
                 )
                 target_type = (
@@ -307,7 +309,7 @@ def _mixed_signed_unsigned_arithmetic(
                     None
                     if _comparison_peer(comparison_expr, name) is not None
                     else _unsigned_name_signed_arithmetic_target_type(
-                        local_expr, name, lhs_type, vars_for_line, facts, constant_values
+                        local_expr, name, lhs_type, vars_for_line, facts
                     )
                 )
                 division_target = _unsigned_name_signed_division_target_type(
@@ -459,7 +461,14 @@ def _mixed_signed_unsigned_arithmetic(
                         replacement,
                     )
                 )
-    selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
+    counters = counter_operands(rule_context)
+    kept = [
+        *(pair for pair in zip(edits, fixes, strict=True) if not counters.settles(pair[0])),
+        *counters.casts,
+    ]
+    selected_edits, selected_fixes = _innermost_non_overlapping(
+        [edit for edit, _fix in kept], [fix for _edit, fix in kept]
+    )
     current = apply_edits(source, selected_edits)
     cleanup_edits, cleanup_fixes = _signed_loop_comparison_convert_cleanup(
         current, parse_source_facts(current), code_mask(current)
@@ -1079,19 +1088,9 @@ def _signed_division_unsigned_constant_literal(
     if "/" not in expr:
         return None
     value = constant_values.get(name)
-    if value is None or not _integer_value_fits_type(value, target_type):
+    if value is None or not integer_value_fits_type(value, target_type):
         return None
     return str(value)
-
-
-def _integer_value_fits_type(value: int, type_name: str) -> bool:
-    match = re.fullmatch(r"(u?)int(\d+)", normalize_type(type_name))
-    if match is None:
-        return False
-    bits = int(match.group(2))
-    if match.group(1):
-        return 0 <= value < 2**bits
-    return -(2 ** (bits - 1)) <= value < 2 ** (bits - 1)
 
 
 def _is_narrow_unsigned_integer_type(type_name: str | None) -> bool:
@@ -1120,12 +1119,7 @@ def _unsigned_name_signed_division_target_type(
 
 
 def _unsigned_name_signed_arithmetic_target_type(
-    expr: str,
-    name: str,
-    lhs_type: str | None,
-    vars_for_line: dict[str, str],
-    facts: SourceFacts,
-    constant_values: dict[str, int],
+    expr: str, name: str, lhs_type: str | None, vars_for_line: dict[str, str], facts: SourceFacts
 ) -> str | None:
     expr = expr.strip()
     if not re.search(rf"\b{re.escape(name)}\b", expr):
@@ -1133,7 +1127,7 @@ def _unsigned_name_signed_arithmetic_target_type(
     if _is_signed_integer_type(lhs_type):
         return normalize_type(lhs_type)
     comparison_type = _unsigned_name_signed_comparison_expression_type(
-        expr, name, vars_for_line, facts, constant_values
+        expr, name, vars_for_line, facts
     )
     if comparison_type is not None:
         return comparison_type
@@ -1141,11 +1135,7 @@ def _unsigned_name_signed_arithmetic_target_type(
 
 
 def _unsigned_name_signed_comparison_expression_type(
-    expr: str,
-    name: str,
-    vars_for_line: dict[str, str],
-    facts: SourceFacts,
-    constant_values: dict[str, int],
+    expr: str, name: str, vars_for_line: dict[str, str], facts: SourceFacts
 ) -> str | None:
     expr = expr.strip().removesuffix(":").strip()
     expr = re.sub(r"^(?:if|elif|assert|return)\s+", "", expr)
@@ -1154,7 +1144,7 @@ def _unsigned_name_signed_comparison_expression_type(
             for part in expr.split(separator):
                 if re.search(rf"\b{re.escape(name)}\b", part):
                     target_type = _unsigned_name_signed_comparison_expression_type(
-                        part, name, vars_for_line, facts, constant_values
+                        part, name, vars_for_line, facts
                     )
                     if target_type is not None:
                         return target_type
@@ -1167,11 +1157,6 @@ def _unsigned_name_signed_comparison_expression_type(
     elif re.search(rf"\b{re.escape(name)}\b", right):
         candidate = left
     else:
-        return None
-    if candidate in constant_values and _integer_value_fits_type(
-        constant_values[candidate], vars_for_line[name]
-    ):
-        # The signed-name pass casts this constant to the other operand's type.
         return None
     candidate_type = infer_expr_type(candidate, vars_for_line, facts)
     return normalize_type(candidate_type) if _is_signed_integer_type(candidate_type) else None

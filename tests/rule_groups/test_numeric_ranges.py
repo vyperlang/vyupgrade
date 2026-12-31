@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from vyupgrade.models import CompilerFacts, LoopType
+from vyupgrade.models import CompilerFacts, IntegerConstant, LoopType
 from vyupgrade.rules import apply_rules
 
 
@@ -732,9 +732,31 @@ def f(values: uint256[2]):
 """
     loops = (LoopType("f", "value", "uint256", ()), LoopType("f", "i", "uint256", (4,)))
 
-    matched = apply_rules(source, config(), compiler_facts=CompilerFacts(loop_types=loops)).source
+    constants = {"N": IntegerConstant("int128", 4)}
+
+    matched = apply_rules(source, config(), compiler_facts=CompilerFacts(loop_types=loops, integer_constants=constants)).source
     assert "for value: uint256 in values:" in matched
     assert "for i: uint256 in range(4):" in matched
 
-    unmatched = apply_rules(source, config(), compiler_facts=CompilerFacts(loop_types=loops[1:])).source
+    unmatched = apply_rules(source, config(), compiler_facts=CompilerFacts(loop_types=loops[1:], integer_constants=constants)).source
     assert "for i: int128 in range(N):" in unmatched
+
+
+def test_compiler_typed_loop_keeps_bounds_of_the_counter_type(config) -> None:
+    source = """# @version 0.3.10
+N: constant (uint8) = 4
+
+@external
+def f():
+    for i in range(N):
+        pass
+    for i in range(0, max_value(uint8)):
+        pass
+"""
+    loops = (LoopType("f", "i", "uint8", (4,)), LoopType("f", "i", "uint8", (0, 255)))
+    facts = CompilerFacts(loop_types=loops, integer_constants={"N": IntegerConstant("uint8", 4)})
+
+    result = apply_rules(source, config(), compiler_facts=facts).source
+
+    assert "for i: uint8 in range(N):" in result
+    assert "for i: uint8 in range(0, max_value(uint8)):" in result

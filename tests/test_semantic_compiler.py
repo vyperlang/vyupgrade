@@ -235,27 +235,52 @@ def test_worker_timeout_recovers_only_a_flushed_compiler_result(monkeypatch, req
 
 
 @pytest.mark.parametrize(
-    ("version", "body", "header"),
+    ("version", "constant", "body", "expected"),
     [
-        ("0.2.12", "for i in range(N):\n        return convert(i * 8, int128)", "for i: uint256 in range(4):"),
         (
             "0.2.12",
+            "N: constant(int128) = 4",
+            "for i in range(N):\n        return convert(i * 8, int128)",
+            "for i: uint256 in range(4):",
+        ),
+        (
+            "0.2.12",
+            "N: constant (int128) = 4",
+            "for i in range(N):\n        return convert(i * 8, int128)",
+            "for i: uint256 in range(4):",
+        ),
+        (
+            "0.2.12",
+            "N: constant(int128) = (3 +\n    1)",
+            "for i in range(N):\n        return convert(i * 8, int128)",
+            "for i: uint256 in range(4):",
+        ),
+        (
+            "0.2.12",
+            "N: constant(int128) = 4",
             "for i in range(\n        1,  # first\n        N,\n    ):\n        return convert(i * 8, int128)",
             "for i: uint256 in range(\n        1,  # first\n        4,\n    ):",
         ),
         (
             "0.2.8",
+            "N: constant(int128) = 4",
             "for i in range(N):\n        if i == n:\n            break\n        x += convert(i * 8, int128)",
             "for i: uint256 in range(4):",
+        ),
+        (
+            "0.3.1",
+            "N: constant(int128) = 4",
+            "for i in range(N):\n        y: uint8 = i\n        if i + 1 == N:\n            break",
+            "if i + 1 == convert(N, uint8):",
         ),
     ],
 )
 def test_migration_writes_compiler_resolved_loop_types(
-    tmp_path: Path, version: str, body: str, header: str
+    tmp_path: Path, version: str, constant: str, body: str, expected: str
 ) -> None:
     path = tmp_path / "loop.vy"
     path.write_text(f"""# @version {version}
-N: constant(int128) = 4
+{constant}
 
 @external
 def f(n: uint256) -> int128:
@@ -266,7 +291,7 @@ def f(n: uint256) -> int128:
     # These compilers have no layout output.
     options = ["--target-version", "0.5.0b3", "--write", "--allow-storage-layout-change"]
     assert main([str(path), *options]) == 0
-    assert header in path.read_text()
+    assert expected in path.read_text()
 
 
 def test_migration_writes_compiler_resolved_calls(tmp_path: Path) -> None:

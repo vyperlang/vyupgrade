@@ -424,6 +424,14 @@ class LoopType:
 
 
 @dataclass(frozen=True)
+class IntegerConstant:
+    """A module-level constant as the source compiler declared and folded it."""
+
+    type: str
+    value: int
+
+
+@dataclass(frozen=True)
 class CompilerFacts:
     """Optional rewrite evidence from one source compilation."""
 
@@ -431,6 +439,7 @@ class CompilerFacts:
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
     loop_types: tuple[LoopType, ...] | None = None
+    integer_constants: dict[str, IntegerConstant] = field(default_factory=dict)
 
     @classmethod
     def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
@@ -449,6 +458,12 @@ class CompilerFacts:
                 LoopType(loop["function"], loop["counter"], loop["type"], tuple(loop["bounds"]))
                 for loop in loop_types["loops"]
             ),
+            {}
+            if loop_types is None
+            else {
+                name: IntegerConstant(constant["type"], constant["value"])
+                for name, constant in loop_types["integer_constants"].items()
+            },
         )
 
 

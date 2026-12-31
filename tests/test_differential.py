@@ -189,6 +189,49 @@ def f(x: uint8) -> uint8:
     assert [_outcome(d, "f(uint8)", 250) for d in deployments] == ["revert"] * 2
 
 
+def test_loop_operands_keep_the_counter_type(tmp_path):
+    deployments = _migration_pair(tmp_path, """# @version 0.3.1
+N: constant(uint256) = 2
+
+@external
+def signed_sum() -> int128:
+    for i in range(-2, 3):
+        if i + 1 == N:
+            return i
+    return 9
+
+@external
+def negative_constant() -> int128:
+    for i in range(-2, 3):
+        if i == N - 3:
+            return i
+    return 9
+
+@external
+def negative_start_index() -> int128:
+    xs: int128[5] = [5, 6, 7, 8, 9]
+    total: int128 = 0
+    for i in range(-2, 3):
+        total = total * 10 + xs[i + 2]
+    return total
+
+@external
+def narrow_overflow() -> uint8:
+    for i in range(3):
+        x: uint8 = i
+        if i + 255 != 255:
+            return x
+    return 9
+""")
+    for signature, expected in [
+        ("signed_sum()", 1),
+        ("negative_constant()", 2**256 - 1),
+        ("negative_start_index()", 56789),
+        ("narrow_overflow()", "revert"),
+    ]:
+        assert [_outcome(d, signature) for d in deployments] == [expected] * 2
+
+
 def _legacy_shift(x: int, n: int) -> int:
     """Reference model of legacy shift(): ``if slt(n, 0) then gshr(0 - n, x) else shl(n, x)``."""
     word = n % 2**256
