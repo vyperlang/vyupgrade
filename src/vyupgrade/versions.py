@@ -113,6 +113,19 @@ def parse_version(raw: str | None) -> VyperVersion | None:
         return None
 
 
+def exact_version(spec: str | None) -> VyperVersion | None:
+    specifiers = _specifier_set(spec) if spec else None
+    if specifiers is None or len(specifiers) != 1:
+        return None
+    (specifier,) = specifiers
+    if specifier.operator not in {"==", "==="} or "*" in specifier.version:
+        return None
+    try:
+        return Version(specifier.version)
+    except InvalidVersion:
+        return None
+
+
 def ensure_version(raw: str | VyperVersion) -> VyperVersion:
     if isinstance(raw, VyperVersion):
         return raw

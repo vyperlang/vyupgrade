@@ -42,6 +42,17 @@ def f(target: address):
     assert any(fix.rule == "VY080" for fix in result.fixes)
 
 
+def test_create_from_blueprint_keeps_modern_pragma_under_broad_override(config) -> None:
+    source = """#pragma version 0.4.3
+@external
+def make(blueprint: address) -> address:
+    return create_from_blueprint(blueprint)
+"""
+    result = apply_rules(source, config(source_version=">=0.3.10,<0.5.0"))
+
+    assert result.source == source
+
+
 @pytest.mark.parametrize(("original", "migrated"), [
     ('blueprint, "code_offset=1"', 'blueprint, "code_offset=1", code_offset=0'),
     ("blueprint, code_offset_hint", "blueprint, code_offset_hint, code_offset=0"),

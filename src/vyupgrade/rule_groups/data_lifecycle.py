@@ -7,7 +7,7 @@ from bisect import bisect_left
 from collections.abc import Iterator
 
 from ..analysis import SourceFacts, parse_source_facts
-from ..models import Diagnostic, Fix
+from ..models import CompilerFacts, Diagnostic, Fix
 from .numeric_casts import cast_integer_arg_to_expected
 from ..rule_helpers import (
     has_line_comment as _has_line_comment,
@@ -30,7 +30,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from ..versions import VyperVersion
+from ..versions import VyperVersion, exact_version, infer_pragma
 
 
 _BLUEPRINT_HEADER_DEFAULT = VyperVersion("0.4.0b1")
@@ -865,15 +865,27 @@ def _blueprint_default_calls(
                 yield tokens[i].start[0], tokens[right + 1:close + 1]
 
 
+def source_uses_blueprint_header(source: str, facts: CompilerFacts) -> bool:
+    pragma_version = exact_version(infer_pragma(source.removeprefix("\ufeff")))
+    if pragma_version is not None:
+        return pragma_version >= _BLUEPRINT_HEADER_DEFAULT
+    if facts.compiler_authority == "explicit-executable":
+        version = facts.resolved_compiler_version
+        return version is not None and version >= _BLUEPRINT_HEADER_DEFAULT
+    versions = facts.locked_compiler_versions
+    return facts.compiler_authority == "project-lock" and bool(versions) and (
+        min(versions) >= _BLUEPRINT_HEADER_DEFAULT
+    )
+
+
 def _create_from_blueprint(rule_context: RuleContext) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
     if source.isascii() and "create_from_blueprint" not in source:
         return source, [], []
     facts = rule_context.compiler_facts
-    versions = facts.locked_compiler_versions
-    if facts.compiler_authority == "explicit-executable" and facts.resolved_compiler_version is not None:
-        versions = frozenset({facts.resolved_compiler_version})
-    if versions and min(versions) >= _BLUEPRINT_HEADER_DEFAULT:
+    if facts.blueprint_consumers_use_header or source_uses_blueprint_header(
+        rule_context.original_source or source, facts
+    ):
         return source, [], []
 
     diagnostics: list[Diagnostic] = []

@@ -2839,6 +2839,7 @@ def _declared_project_environment(
     # A lock that no longer matches its manifest cannot provision what the manifest declares, so
     # it is resolved like an unlocked project: from the manifest, in a mirror without the lock.
     locked = lockfile.is_file() and _lock_matches_manifest(root, timeout=network_timeout)
+    lock_contents = lockfile.read_bytes() if locked else None
     selected_data = _project_data(pyproject)
     root_data = _project_data(workspace_manifest)
     project = selected_data.get("project")
@@ -2854,13 +2855,20 @@ def _declared_project_environment(
         mode="project",
         project_root=str(root),
         manifest=_content_identity(workspace_manifest),
-        lockfile=_content_identity(lockfile) if locked else None,
+        lockfile=(
+            ContentIdentity(str(lockfile.resolve()), hashlib.sha256(lock_contents).hexdigest())
+            if lock_contents is not None else None
+        ),
         python_constraint=python_constraint if isinstance(python_constraint, str) else None,
         declared_sources=tuple(
             sorted(
                 (_tree_identity(path) for path in declared_source_paths),
                 key=lambda identity: identity.path,
             )
+        ),
+        locked_compiler_versions=(
+            _locked_vyper_versions(lock_contents)
+            if project_compiler and lock_contents is not None else frozenset()
         ),
     )
     if locked:
@@ -2980,30 +2988,14 @@ def _project_data(pyproject: Path) -> dict[str, object]:
         return {}
 
 
-def _recorded_text(identity: ContentIdentity | None) -> str | None:
-    if identity is None:
-        return None
+def _locked_vyper_versions(contents: bytes) -> frozenset[VyperVersion]:
     try:
-        content = Path(identity.path).read_bytes()
-        if hashlib.sha256(content).hexdigest() == identity.sha256:
-            return content.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        pass
-    return None
-
-
-def locked_vyper_versions(lockfile: ContentIdentity | None) -> frozenset[VyperVersion]:
-    """Return all Vyper versions in the recorded lock, or an empty set if unverified."""
-    text = _recorded_text(lockfile)
-    if text is None:
-        return frozenset()
-    try:
-        match tomllib.loads(text):
+        match tomllib.loads(contents.decode("utf-8")):
             case {"package": list(packages)}:
                 pass
             case _:
                 return frozenset()
-    except tomllib.TOMLDecodeError:
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
         return frozenset()
 
     versions: set[VyperVersion] = set()

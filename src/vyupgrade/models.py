@@ -210,6 +210,7 @@ class DependencyContext:
     python_constraint: str | None = None
     declared_sources: tuple[ContentIdentity, ...] = ()
     resolved_packages: tuple[ResolvedPackage, ...] = ()
+    locked_compiler_versions: frozenset[VyperVersion] = field(default=frozenset(), compare=False)
 
     def to_json_obj(self) -> dict[str, object]:
         return {
@@ -422,6 +423,7 @@ class CompilerFacts:
     resolved_compiler_version: VyperVersion | None = None
     compiler_authority: CompilerAuthority | None = None
     locked_compiler_versions: frozenset[VyperVersion] = frozenset()
+    blueprint_consumers_use_header: bool = False
 
     @classmethod
     def from_artifacts(
