@@ -7,11 +7,12 @@ import tokenize
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from ..constant_evaluation import eval_integer_constant_expr
-from ..models import Fix, LoopType
+from ..analysis import infer_expr_type, is_integer_type
+from ..constant_evaluation import eval_integer_binary, eval_integer_constant_expr
+from ..models import Fix, IntegerConstant, LoopType
 from ..rule_registry import RuleContext
 from ..source import TextEdit, ast_offset, logical_statement_tokens, lone_cr_as_lf
-from .numeric_types import integer_value_fits_type
+from .numeric_types import integer_value_fits_type, is_unsigned_integer_type
 
 # Python words of the same length, so positions in the parsed statement hold.
 _PYTHON_WORDS = {
@@ -22,7 +23,18 @@ _PYTHON_WORDS = {
 }
 
 _SAME_TYPE_BUILTINS = frozenset(
-    {"max", "min", "unsafe_add", "unsafe_div", "unsafe_mul", "unsafe_sub"}
+    {
+        "bitwise_and",
+        "bitwise_not",
+        "bitwise_or",
+        "bitwise_xor",
+        "max",
+        "min",
+        "unsafe_add",
+        "unsafe_div",
+        "unsafe_mul",
+        "unsafe_sub",
+    }
 )
 
 
@@ -42,7 +54,9 @@ class CompilerLoop:
 
 def compiler_loops(rule_context: RuleContext) -> list[CompilerLoop]:
     """Pair the current loops with the compiler's; none are returned if any differs."""
-    evidence = rule_context.compiler_facts.loop_types or ()
+    evidence = rule_context.compiler_facts.loop_types
+    if not evidence:
+        return []
     statements = list(logical_statement_tokens(rule_context.source))
     function = ""
     headers: list[tuple[str, int]] = []
@@ -71,15 +85,28 @@ def _body(
     return statements[header + 1 : end]
 
 
+def declared_constants(rule_context: RuleContext) -> dict[str, IntegerConstant]:
+    """Return the compiler's constants under the names the current source gives them."""
+    renames = {fix.before: fix.after for fix in rule_context.prior_fixes if fix.rule == "VY016"}
+    return {
+        renames.get(name, name): constant
+        for name, constant in rule_context.compiler_facts.integer_constants.items()
+    }
+
+
 @dataclass
 class CounterOperands:
-    """Constants cast to a counter's type, and the spans no other cast may touch."""
+    """Constants cast to a counter's type, and the spans that settles for other casts."""
 
     casts: list[tuple[TextEdit, Fix]] = field(default_factory=list)
-    settled: list[tuple[int, int]] = field(default_factory=list)
+    # Neither these operands as a whole nor any piece of the frozen text may be cast.
+    operands: list[tuple[int, int]] = field(default_factory=list)
+    frozen: list[tuple[int, int]] = field(default_factory=list)
 
     def settles(self, edit: TextEdit) -> bool:
-        return any(edit.start < end and start < edit.end for start, end in self.settled)
+        return any(edit.start <= start and end <= edit.end for start, end in self.operands) or any(
+            edit.start < end and start < edit.end for start, end in self.frozen
+        )
 
 
 def counter_operands(rule_context: RuleContext) -> CounterOperands:
@@ -118,7 +145,7 @@ def _type_statement(
     try:
         tree = ast.parse(python)
     except SyntaxError:
-        operands.settled.append((start, end))
+        operands.frozen.append((start, end))
         return
 
     python_offsets = [0, *(offset - start for offset in offsets[first_line:])]
@@ -132,29 +159,28 @@ def _type_statement(
 
     counter_type = loop.evidence.type
     assert counter_type is not None
-    constants = rule_context.compiler_facts.integer_constants
+    constants = declared_constants(rule_context)
     values = {name: constant.value for name, constant in constants.items()}
     for group in _operand_groups(tree):
-        names = [leaf for leaf in _leaves(group) if isinstance(leaf, ast.Name)]
-        if loop.counter.string not in {name.id for name in names}:
+        leaves = list(_leaves(group))
+        if not any(isinstance(leaf, ast.Name) and leaf.id == loop.counter.string for leaf in leaves):
             continue
-        operands.settled.extend(span(name) for name in names)
-        for part in _constant_parts(group, values):
-            types = {
-                constants[leaf.id].type for leaf in _leaves(part) if isinstance(leaf, ast.Name)
-            }
-            value = eval_integer_constant_expr(ast.unparse(part), values)
-            if types <= {counter_type} or value is None:
-                continue
+        operands.operands.extend(span(leaf) for leaf in leaves if isinstance(leaf, ast.expr))
+        for part, types in _constant_parts(group, constants):
             part_start, part_end = span(part)
+            operands.frozen.append((part_start, part_end))
             before = source[part_start:part_end]
+            value = _folded_value(part, values)
             # A step outside the declared type fails in the target, though the old
             # compiler folded it.
-            after = (
-                f"convert({before}, {counter_type})"
-                if len(types) == 1 and _every_step_fits(part, min(types), values)
-                else str(value)
-            )
+            if len(types) == 1 and _steps_fit(part, min(types), values):
+                if types == {counter_type}:
+                    continue
+                after = f"convert({before}, {counter_type})"
+            elif types and value is not None:
+                after = str(value)
+            else:
+                continue
             operands.casts.append(
                 (
                     TextEdit(part_start, part_end, after),
@@ -206,22 +232,90 @@ def _operand_groups(tree: ast.AST) -> Iterator[ast.AST]:
             yield from _operand_groups(node)
 
 
-def _constant_parts(node: ast.AST, values: dict[str, int]) -> Iterator[ast.expr]:
-    if isinstance(node, ast.expr) and all(
-        type(leaf.value) is int if isinstance(leaf, ast.Constant)
-        else isinstance(leaf, ast.Name) and leaf.id in values
-        for leaf in _leaves(node)
-    ):
-        yield node
+def _constant_parts(
+    node: ast.AST, constants: dict[str, IntegerConstant]
+) -> Iterator[tuple[ast.expr, set[str]]]:
+    types = _constant_types(node, constants)
+    if types is not None and isinstance(node, ast.expr):
+        yield node, types
         return
     for operand in _operands(node):
-        yield from _constant_parts(operand, values)
+        yield from _constant_parts(operand, constants)
 
 
-def _every_step_fits(part: ast.expr, type_name: str, values: dict[str, int]) -> bool:
-    steps = (
-        eval_integer_constant_expr(ast.unparse(step), values)
-        for step in ast.walk(part)
-        if isinstance(step, ast.expr)
-    )
-    return all(value is not None and integer_value_fits_type(value, type_name) for value in steps)
+def _constant_types(node: ast.AST, constants: dict[str, IntegerConstant]) -> set[str] | None:
+    """Return the types declared inside a constant expression, or None if it isn't one."""
+    if isinstance(node, ast.Constant):
+        return set() if type(node.value) is int else None
+    if isinstance(node, ast.Name):
+        return {constants[node.id].type} if node.id in constants else None
+    if isinstance(node, ast.Compare):
+        return None
+    operands = _operands(node)
+    if isinstance(node, ast.BinOp) and not operands:
+        operands = [node.left, node.right]
+    if operands:
+        types = [_constant_types(operand, constants) for operand in operands]
+        if any(found is None for found in types):
+            return None
+        # A shift has its left operand's type.
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.LShift, ast.RShift)):
+            return types[0]
+        return set().union(*types)
+    if isinstance(node, ast.Call) and all(
+        isinstance(argument, ast.Constant)
+        or (isinstance(argument, ast.Name) and is_integer_type(argument.id))
+        or _constant_types(argument, constants) is not None
+        for argument in node.args
+    ):
+        if isinstance(node.func, ast.Name) and node.func.id == "shift":
+            types = _constant_types(node.args[0], constants)
+            return None if types is None else types | {"uint256"}
+        call_type = infer_expr_type(ast.unparse(node), {})
+        return {call_type} if call_type is not None and is_integer_type(call_type) else None
+    return None
+
+
+def _folded_value(node: ast.expr, values: dict[str, int]) -> int | None:
+    operands: list[ast.expr] = []
+    if isinstance(node, ast.BinOp):
+        operands = [node.left, node.right]
+    elif isinstance(node, ast.UnaryOp):
+        operands = [node.operand]
+    elif isinstance(node, ast.Call):
+        operands = node.args
+    known = [
+        value for operand in operands if (value := _folded_value(operand, values)) is not None
+    ]
+    if not operands or len(known) < len(operands):
+        return eval_integer_constant_expr(ast.unparse(node), values)
+    if isinstance(node, ast.BinOp):
+        return eval_integer_binary(type(node.op).__name__, *known)
+    if isinstance(node, ast.UnaryOp):
+        return -known[0] if isinstance(node.op, ast.USub) else None
+    match ast.unparse(node.func), known:
+        case "max", _:
+            return max(known)
+        case "min", _:
+            return min(known)
+        case "bitwise_and", [left, right]:
+            return left & right
+        case "bitwise_or", [left, right]:
+            return left | right
+        case "bitwise_xor", [left, right]:
+            return left ^ right
+        case "bitwise_not", [value]:
+            return 2**256 - 1 - value
+        case "shift", [value, bits] if value >= 0 and abs(bits) <= 256:
+            return (value << bits) % 2**256 if bits >= 0 else value >> -bits
+    return None
+
+
+def _steps_fit(part: ast.expr, type_name: str, values: dict[str, int]) -> bool:
+    steps = [step for step in ast.walk(part) if isinstance(step, ast.expr)]
+    # Unsigned types have no negation, even of zero.
+    if is_unsigned_integer_type(type_name) and any(isinstance(s, ast.UnaryOp) for s in steps):
+        return False
+    # An unknown step, such as `len(b"abc")`, has the type the target gives it.
+    folded = (_folded_value(step, values) for step in steps)
+    return all(value is None or integer_value_fits_type(value, type_name) for value in folded)

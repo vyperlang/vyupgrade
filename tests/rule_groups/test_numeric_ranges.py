@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from vyupgrade.models import CompilerFacts, IntegerConstant, LoopType
 from vyupgrade.rules import apply_rules
 
@@ -760,3 +762,36 @@ def f():
 
     assert "for i: uint8 in range(N):" in result
     assert "for i: uint8 in range(0, max_value(uint8)):" in result
+
+
+def test_compiler_typed_loop_uses_constants_renamed_for_their_getters(config) -> None:
+    source = """# @version 0.3.1
+N: constant(uint256) = 4
+
+@external
+def N() -> uint256:
+    return N
+
+@external
+def f() -> int128:
+    for i in range(N):
+        if i + 1 == N:
+            return i
+    return 0
+"""
+    facts = CompilerFacts(
+        loop_types=(LoopType("f", "i", "int128", (4,)),),
+        integer_constants={"N": IntegerConstant("uint256", 4)},
+    )
+
+    result = apply_rules(source, config(), compiler_facts=facts).source
+
+    assert "for i: int128 in range(4):" in result
+    assert "if i + 1 == convert(_N, int128):" in result
+
+
+@pytest.mark.parametrize("statement", ["for", "def"])
+def test_unfinished_source_without_compiler_facts_is_left_alone(config, statement: str) -> None:
+    source = f"# @version 0.3.1\n@external\ndef f():\n    {statement}\n"
+
+    assert f"    {statement}\n" in apply_rules(source, config()).source

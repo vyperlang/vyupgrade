@@ -27,7 +27,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .compiler_loops import compiler_loops
+from .compiler_loops import compiler_loops, declared_constants
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
     is_unsigned_integer_type as _is_unsigned_integer_type,
@@ -66,7 +66,7 @@ def _compiler_typed_range_loops(
         row, column = position
         return rule_context.line_offsets[row - 1] + column
 
-    constants = rule_context.compiler_facts.integer_constants
+    constants = declared_constants(rule_context)
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
     for loop in compiler_loops(rule_context):

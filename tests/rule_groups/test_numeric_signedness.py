@@ -1160,8 +1160,16 @@ def f(amounts: uint256[N_COINS], deposit: bool):
         ("assert i == \\\n            N", "assert i == \\\n            convert(N, int128)"),
         ("log L(i + N)", "log L(value=i + convert(N, int128))"),
         ("total += xs[i + 1]", "total += xs[i + 1]"),
-        ("total += xs[unsafe_sub(k, i)]", "total += xs[unsafe_sub(k, i)]"),
+        ("total += p.xs[unsafe_sub(k, i)]", "total += p.xs[unsafe_sub(k, i)]"),
+        ("total += p.xs[unsafe_sub(self.s, i)]", "total += p.xs[unsafe_sub(self.s, i)]"),
         ("total = max(i, N)", "total = max(i, convert(N, int128))"),
+        ("assert i == max(N, 3)", "assert i == convert(max(N, 3), int128)"),
+        ("assert i == bitwise_and(N, 3)", "assert i == convert((N & 3), int128)"),
+        ("assert i == max(N, S)", "assert i == 3"),
+        ("assert i == -min(N, 3)", "assert i == -2"),
+        ("assert i == len(b'abc')", "assert i == convert(len(b'abc'), int128)"),
+        ("assert i == bitwise_not(S) % 5", "assert i == 2"),
+        ("assert i == max(N, 3) - bitwise_and(N, S)", "assert i == 1"),
         ("assert i + 1 == N, unparsed text", "assert i + 1 == N, unparsed text"),
     ],
 )
@@ -1169,13 +1177,17 @@ def test_compiler_typed_counter_is_never_cast(config, statement: str, expected: 
     source = f"""# @version 0.3.1
 event L:
     value: int128
+struct P:
+    xs: int128[8]
 N: constant(uint256) = 2
 S: constant(int128) = 3
+s: int128
 
 @external
 def f(x: uint256, k: int128) -> int128:
     total: int128 = 0
     xs: int128[8] = empty(int128[8])
+    p: P = empty(P)
     for i in range(4):
         {statement}
     return total

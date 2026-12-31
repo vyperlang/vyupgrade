@@ -192,6 +192,18 @@ def f(x: uint8) -> uint8:
 def test_loop_operands_keep_the_counter_type(tmp_path):
     deployments = _migration_pair(tmp_path, """# @version 0.3.1
 N: constant(uint256) = 2
+M: constant(uint256) = 4
+
+@external
+def M() -> uint256:
+    return M
+
+@external
+def folded_builtin() -> int128:
+    for i in range(M):
+        if i == max(N, 3):
+            return i
+    return 9
 
 @external
 def signed_sum() -> int128:
@@ -224,6 +236,7 @@ def narrow_overflow() -> uint8:
     return 9
 """)
     for signature, expected in [
+        ("folded_builtin()", 3),
         ("signed_sum()", 1),
         ("negative_constant()", 2**256 - 1),
         ("negative_start_index()", 56789),

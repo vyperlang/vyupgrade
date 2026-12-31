@@ -7,7 +7,7 @@
   its value, as in `for i: uint256 in range(4)`.
 - In those loops, cast the constant next to a counter to the counter's type and
   never the counter (`VY052`), as in `i + 1 == convert(N, int128)`. A constant
-  expression that doesn't fit its declared type becomes its value.
+  expression that isn't valid in one declared type becomes its value.
 
 ## 0.11.0 - 2026-11-18
 
