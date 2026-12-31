@@ -49,6 +49,7 @@ from .versions import (
     compiler_version_for_spec,
     default_evm_version_for_spec,
     infer_pragma,
+    minimum_satisfying_version,
     parse_public_version,
 )
 
@@ -198,10 +199,14 @@ def prepare_migrations(
     consumer_roots = {root.resolve() for request in request_list for root in request.consumer_roots}
     modern_blueprint_consumers = {
         request.path.resolve()
-        for request, _, _, source_compile in compilations
+        for request, _, source_version, source_compile in compilations
         if request.path.resolve() in consumer_roots
         and source_compile.status in {"passed", "degraded"}
-        and source_uses_blueprint_header(request.original, _source_compiler_facts(source_compile))
+        and source_uses_blueprint_header(
+            request.original,
+            _source_compiler_facts(source_compile),
+            source_floor=minimum_satisfying_version(source_version),
+        )
     }
     files: list[MigrationFile] = []
     for request, attempt, source_version, source_compile in compilations:

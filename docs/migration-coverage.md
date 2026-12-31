@@ -350,7 +350,9 @@ modern Python interpreter.
   establish the `0.4.0b1` and later default. A lock that selects the compiler
   establishes it only if it includes the version that ran and all its Vyper
   versions use that default. A dependency also keeps its implicit offset
-  when every recorded consumer establishes that default.
+  when every recorded consumer establishes that default. A consumer can also
+  establish it when both its source-version floor and the compiler that ran
+  use the newer default.
 - `empty()` accepted in constants/default arguments: no-op. This only accepts a
   form previously rejected.
 

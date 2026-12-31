@@ -865,13 +865,19 @@ def _blueprint_default_calls(
                 yield tokens[i].start[0], tokens[right + 1:close + 1]
 
 
-def source_uses_blueprint_header(source: str, facts: CompilerFacts) -> bool:
+def source_uses_blueprint_header(
+    source: str, facts: CompilerFacts, *, source_floor: VyperVersion | None = None
+) -> bool:
     pragma_version = exact_version(infer_pragma(source.removeprefix("\ufeff")))
     if pragma_version is not None:
         return pragma_version >= _BLUEPRINT_HEADER_DEFAULT
     version = facts.resolved_compiler_version
-    if facts.compiler_authority == "explicit-executable":
-        return version is not None and version >= _BLUEPRINT_HEADER_DEFAULT
+    if version is None or version < _BLUEPRINT_HEADER_DEFAULT:
+        return False
+    if facts.compiler_authority == "explicit-executable" or (
+        source_floor is not None and source_floor >= _BLUEPRINT_HEADER_DEFAULT
+    ):
+        return True
     versions = facts.locked_compiler_versions
     return (
         facts.compiler_authority == "project-lock"

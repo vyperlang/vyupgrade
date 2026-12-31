@@ -388,7 +388,12 @@ def make(blueprint: address) -> address:
 
 @pytest.mark.parametrize(
     ("consumer_version", "offset"),
-    [("0.4.3", ""), (">=0.3.10,==0.4.3", ""), (">=0.3.10,<0.5.0", ", code_offset=0")],
+    [
+        ("0.4.3", ""),
+        (">=0.3.10,==0.4.3", ""),
+        (">=0.4.0,<0.5.0", ""),
+        (">=0.3.10,<0.5.0", ", code_offset=0"),
+    ],
 )
 def test_real_blueprint_dependency_uses_consumer_compiler(
     tmp_path: Path, consumer_version: str, offset: str
