@@ -869,12 +869,14 @@ def source_uses_blueprint_header(source: str, facts: CompilerFacts) -> bool:
     pragma_version = exact_version(infer_pragma(source.removeprefix("\ufeff")))
     if pragma_version is not None:
         return pragma_version >= _BLUEPRINT_HEADER_DEFAULT
+    version = facts.resolved_compiler_version
     if facts.compiler_authority == "explicit-executable":
-        version = facts.resolved_compiler_version
         return version is not None and version >= _BLUEPRINT_HEADER_DEFAULT
     versions = facts.locked_compiler_versions
-    return facts.compiler_authority == "project-lock" and bool(versions) and (
-        min(versions) >= _BLUEPRINT_HEADER_DEFAULT
+    return (
+        facts.compiler_authority == "project-lock"
+        and version in versions
+        and min(versions) >= _BLUEPRINT_HEADER_DEFAULT
     )
 
 

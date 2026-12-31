@@ -55,9 +55,11 @@ override the inference for files that have no pragma.
 
 Rule gating for broad source pragmas uses the oldest satisfying compiler so
 historical migrations still run. `VY080` keeps the implicit blueprint offset
-when an exact source pragma, an explicit compiler, or the lock used to select
-the compiler establishes the default of 3. An imported dependency also
-keeps its offset when every recorded consumer establishes that default.
+when an exact source pragma or an explicit compiler establishes the default
+of 3. A project lock also establishes that default when it selected the source
+compiler, includes the version that ran, and lists only Vyper versions with
+that default. An imported dependency keeps its offset when every recorded
+consumer establishes the same default.
 Unless `--source-vyper` overrides discovery,
 source-validation authority is the nearest project's declared Vyper resolution
 (including its lock), then an exact pragma, then the newest known compiler that

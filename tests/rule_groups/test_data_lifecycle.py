@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
+from vyupgrade.models import CompilerFacts
 from vyupgrade.rules import apply_rules
+from vyupgrade.versions import VyperVersion
 
 
 def test_nested_struct_literals_rewrite_without_overlapping_edits(config) -> None:
@@ -42,15 +44,38 @@ def f(target: address):
     assert any(fix.rule == "VY080" for fix in result.fixes)
 
 
-def test_create_from_blueprint_keeps_modern_pragma_under_broad_override(config) -> None:
-    source = """#pragma version 0.4.3
+@pytest.mark.parametrize("pragma", ["0.4.3", ">=0.3.10,==0.4.3"])
+def test_create_from_blueprint_keeps_modern_pragma_under_broad_override(config, pragma: str) -> None:
+    source = f"""#pragma version {pragma}
 @external
 def make(blueprint: address) -> address:
     return create_from_blueprint(blueprint)
 """
     result = apply_rules(source, config(source_version=">=0.3.10,<0.5.0"))
 
-    assert result.source == source
+    assert result.source == source.replace(pragma, "0.4.3", 1)
+
+
+@pytest.mark.parametrize(
+    ("compiler", "offset"), [("0.4.3", ""), ("0.3.10", ", code_offset=0"), ("0.4.2", ", code_offset=0")],
+)
+def test_create_from_blueprint_checks_resolved_compiler_against_lock(
+    config, compiler: str, offset: str
+) -> None:
+    source = """#pragma version >=0.3.10,<0.5.0
+@external
+def make(blueprint: address) -> address:
+    return create_from_blueprint(blueprint)
+"""
+    facts = CompilerFacts(
+        resolved_compiler_version=VyperVersion(compiler),
+        compiler_authority="project-lock",
+        locked_compiler_versions=frozenset({VyperVersion("0.4.3")}),
+    )
+
+    result = apply_rules(source, config(), compiler_facts=facts)
+
+    assert f"return create_from_blueprint(blueprint{offset})\n" in result.source
 
 
 @pytest.mark.parametrize(("original", "migrated"), [
