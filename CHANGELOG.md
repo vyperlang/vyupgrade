@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Take range loop counter types from the source compiler when it is older than
+  `0.4.0` and records them (`VY070`). A constant bound of another type becomes
+  its value, as in `for i: uint256 in range(4)`.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

@@ -196,7 +196,9 @@ main()
     monkeypatch.setattr(compiler, "__file__", str(tmp_path / "compiler.py"))
     result = compile_source_file(contract, config, "0.3.10")
     assert marker.exists()
-    assert validated_artifacts(result, "0.3.10", "source-exact") == expected
+    artifacts = validated_artifacts(result, "0.3.10", "source-exact")
+    assert artifacts.pop("loop_types_v1")["loops"] == []
+    assert artifacts == expected
     assert len(compiler_processes) == 2
     assert compiler_processes[1].stdout == compiler_processes[0].stdout
     assert result.validated_sources == control.validated_sources
@@ -226,10 +228,45 @@ def test_worker_timeout_recovers_only_a_flushed_compiler_result(monkeypatch, req
 
     monkeypatch.setattr(compiler_runner.subprocess, "run", interrupted)
     if required_flushed:
-        assert compiler_runner._run_managed_compiler(["vyper"], 1, "external_calls_v1") == required
+        assert compiler_runner._run_managed_compiler(["vyper"], 1, ("external_calls_v1",)) == required
     else:
         with pytest.raises(subprocess.TimeoutExpired):
-            compiler_runner._run_managed_compiler(["vyper"], 1, "external_calls_v1")
+            compiler_runner._run_managed_compiler(["vyper"], 1, ("external_calls_v1",))
+
+
+@pytest.mark.parametrize(
+    ("version", "body", "header"),
+    [
+        ("0.2.12", "for i in range(N):\n        return convert(i * 8, int128)", "for i: uint256 in range(4):"),
+        (
+            "0.2.12",
+            "for i in range(\n        1,  # first\n        N,\n    ):\n        return convert(i * 8, int128)",
+            "for i: uint256 in range(\n        1,  # first\n        4,\n    ):",
+        ),
+        (
+            "0.2.8",
+            "for i in range(N):\n        if i == n:\n            break\n        x += convert(i * 8, int128)",
+            "for i: uint256 in range(4):",
+        ),
+    ],
+)
+def test_migration_writes_compiler_resolved_loop_types(
+    tmp_path: Path, version: str, body: str, header: str
+) -> None:
+    path = tmp_path / "loop.vy"
+    path.write_text(f"""# @version {version}
+N: constant(int128) = 4
+
+@external
+def f(n: uint256) -> int128:
+    x: int128 = 0
+    {body}
+    return x
+""")
+    # These compilers have no layout output.
+    options = ["--target-version", "0.5.0b3", "--write", "--allow-storage-layout-change"]
+    assert main([str(path), *options]) == 0
+    assert header in path.read_text()
 
 
 def test_migration_writes_compiler_resolved_calls(tmp_path: Path) -> None:

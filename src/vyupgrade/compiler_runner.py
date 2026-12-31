@@ -21,6 +21,7 @@ _VERSION_PATTERN = re.compile(r"\b\d+\.\d+\.\d+(?:[A-Za-z0-9.+-]*)?\b")
 _MANAGED_WORKER_ARGUMENT = "--managed-compiler-worker"
 SOURCE_VALIDATION_ARGUMENT = "--source-validation"
 INTERFACE_AST_FORMAT = "interface_ast_v1"
+LOOP_TYPES_FORMAT = "loop_types_v1"
 SOURCE_EVIDENCE_FORMATS = {
     "0.3.10": "external_calls_v1",
     "0.4.3": INTERFACE_AST_FORMAT,
@@ -31,7 +32,7 @@ SOURCE_EVIDENCE_FORMATS = {
 
 def main() -> None:
     if sys.argv[1:2] == [_MANAGED_WORKER_ARGUMENT]:
-        _managed_compiler_worker(sys.argv[3:], sys.argv[2] or None)
+        _managed_compiler_worker(sys.argv[3:], tuple(filter(None, sys.argv[2].split(","))))
         return
     result_path, timeout, managed_value, coherence, *command = sys.argv[1:]
     source_validation = command[:1] == [SOURCE_VALIDATION_ARGUMENT]
@@ -88,11 +89,12 @@ def main() -> None:
 
     if source_validation:
         command = source_validation_command(command, resolved_compiler)
-    capability = SOURCE_EVIDENCE_FORMATS.get(resolved_compiler)
     try:
         process = (
             _run_managed_compiler(
-                command, float(timeout), capability if capability in requested else None
+                command,
+                float(timeout),
+                _requested_evidence_formats(resolved_compiler, requested),
             )
             if managed and command and command[0] == "vyper"
             else _run_explicit_compiler(command, float(timeout))
@@ -154,8 +156,15 @@ def source_validation_command(command: list[str], resolved_compiler: str | None)
     return [*command[:index], ",".join(formats), *command[index + 1 :]]
 
 
+def _requested_evidence_formats(version: str, requested: list[str]) -> tuple[str, ...]:
+    release = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
+    typed_loops = release is None or tuple(map(int, release.groups())) >= (0, 4, 0)
+    available = (SOURCE_EVIDENCE_FORMATS.get(version), None if typed_loops else LOOP_TYPES_FORMAT)
+    return tuple(name for name in available if name in requested)
+
+
 def _run_managed_compiler(
-    command: list[str], timeout: float, evidence_format: str | None = None
+    command: list[str], timeout: float, evidence_formats: tuple[str, ...] = ()
 ) -> dict[str, object]:
     # The worker flushes the completed CLI result before querying optional
     # metadata. A timeout or crash after that boundary cannot erase validation.
@@ -166,7 +175,7 @@ def _run_managed_compiler(
                 *(("-S",) if sys.flags.no_site else ()),
                 str(Path(__file__).resolve()),
                 _MANAGED_WORKER_ARGUMENT,
-                evidence_format or "",
+                ",".join(evidence_formats),
                 *command,
             ],
             capture_output=True,
@@ -174,13 +183,13 @@ def _run_managed_compiler(
             timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
-        if evidence_format:
-            checkpoint = _completed_worker_result(_timeout_text(exc.stdout), evidence_format)
+        if evidence_formats:
+            checkpoint = _completed_worker_result(_timeout_text(exc.stdout))
             if checkpoint is not None:
                 return checkpoint
         raise
-    if evidence_format:
-        checkpoint = _completed_worker_result(process.stdout, evidence_format)
+    if evidence_formats:
+        checkpoint = _completed_worker_result(process.stdout)
         if checkpoint is not None:
             return checkpoint
     if process.returncode != 0:
@@ -213,7 +222,7 @@ def _run_managed_compiler(
     return result
 
 
-def _completed_worker_result(output: str, evidence_format: str) -> dict | None:
+def _completed_worker_result(output: str) -> dict | None:
     required_line, newline, optional_line = output.partition("\n")
     if not newline:
         return None
@@ -236,26 +245,29 @@ def _completed_worker_result(output: str, evidence_format: str) -> dict | None:
         except ValueError:
             return result
         if isinstance(evidence, dict):
-            result["rewrite_evidence"] = {evidence_format: evidence}
+            result["rewrite_evidence"] = evidence
     return result
 
 
-def _managed_compiler_worker(command: list[str], evidence_format: str | None) -> None:
-    captured = [] if evidence_format else None
+def _managed_compiler_worker(command: list[str], evidence_formats: tuple[str, ...]) -> None:
+    captured = [] if evidence_formats else None
     required = _managed_compiler_result(command, captured)
     print(json.dumps(required), flush=True)
     if not captured or len(captured) != 1 or required["returncode"] != 0:
         return
-    try:
-        # Optional printers must never leak diagnostics into the required CLI
-        # output or the worker's two JSON records.
-        with contextlib.redirect_stdout(sys.stderr):
-            evidence = _collect_source_evidence(captured[0], evidence_format)
-        if evidence is not None:
-            print(json.dumps(evidence), flush=True)
-    except Exception:
+    evidence = {}
+    for name in evidence_formats:
         # Compiler internals vary. The first record is already complete.
-        pass
+        with contextlib.suppress(Exception):
+            # Optional printers must never leak diagnostics into the required CLI
+            # output or the worker's two JSON records.
+            with contextlib.redirect_stdout(sys.stderr):
+                collected = _collect_source_evidence(captured[0], name)
+            if collected is not None:
+                json.dumps(collected)
+                evidence[name] = collected
+    if evidence:
+        print(json.dumps(evidence), flush=True)
 
 
 @contextlib.contextmanager
@@ -319,6 +331,8 @@ def _managed_compiler_result(command: list[str], captured=None) -> dict[str, obj
 
 
 def _collect_source_evidence(data, evidence_format):
+    if evidence_format == LOOP_TYPES_FORMAT:
+        return _loop_types(data)
     if evidence_format == "external_calls_v1":
         from vyper.evm.opcodes import anchor_evm_version
 
@@ -342,6 +356,42 @@ def _collect_source_evidence(data, evidence_format):
     return None
 
 
+def _legacy_source_sha256(compiler_data):
+    # Vyper before 0.4.0 reads with universal newlines and appends exactly one
+    # newline. The caller verifies the resulting hash against the normalized
+    # compiler view while retaining a separate raw-file identity.
+    source = compiler_data.source_code
+    if not source.endswith("\n"):
+        return None
+    return hashlib.sha256(source[:-1].encode("utf-8")).hexdigest()
+
+
+def _loop_types(compiler_data):
+    from vyper import ast as vy_ast
+
+    loops = []
+    for node in sorted(
+        compiler_data.vyper_module_folded.get_descendants(vy_ast.For),
+        key=lambda node: (node.lineno, node.col_offset),
+    ):
+        # Vyper up to 0.2.8 keeps analysis results outside _metadata.
+        metadata = getattr(node.target, "_metadata", {})
+        counter_type = str(metadata.get("type") or getattr(node.target, "_type", None))
+        is_range = isinstance(node.iter, vy_ast.Call) and node.iter.get("func.id") == "range"
+        loops.append(
+            {
+                "function": node.get_ancestor(vy_ast.FunctionDef).name,
+                "counter": node.target.id,
+                "type": counter_type if re.match(r"^u?int\d+$", counter_type) else None,
+                "bounds": [
+                    argument.value if isinstance(argument, vy_ast.Int) else None
+                    for argument in (node.iter.args if is_range else ())
+                ],
+            }
+        )
+    return {"source_sha256sum": _legacy_source_sha256(compiler_data), "loops": loops}
+
+
 def _external_calls_0310(compiler_data):
     from vyper import ast as vy_ast
     from vyper.semantics.analysis.base import FunctionVisibility
@@ -349,13 +399,9 @@ def _external_calls_0310(compiler_data):
     from vyper.semantics.types.subscriptable import DArrayT
     from vyper.semantics.types.user import InterfaceT
 
-    # Vyper 0.3.10's compile_files reads with universal newlines and appends
-    # exactly one newline. The caller verifies the resulting hash against the
-    # normalized compiler view while retaining a separate raw-file identity.
-    source = compiler_data.source_code
-    if not source.endswith("\n"):
+    source_sha256sum = _legacy_source_sha256(compiler_data)
+    if source_sha256sum is None:
         return {}
-    source_sha256sum = hashlib.sha256(source[:-1].encode("utf-8")).hexdigest()
     # The regular semantic phase folds constants, including array bounds.
     # Only export calls whose ID, full span and method survive that transformation.
     original = {

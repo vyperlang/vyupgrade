@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from .compiler_runner import LOOP_TYPES_FORMAT
+
 if TYPE_CHECKING:
     from .compiler import ImportClosure
 
@@ -412,12 +414,23 @@ class Config:
 
 
 @dataclass(frozen=True)
+class LoopType:
+    """The counter type and folded range bounds the source compiler gave one loop."""
+
+    function: str
+    counter: str
+    type: str | None
+    bounds: tuple[int | None, ...]
+
+
+@dataclass(frozen=True)
 class CompilerFacts:
     """Optional rewrite evidence from one source compilation."""
 
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    loop_types: tuple[LoopType, ...] | None = None
 
     @classmethod
     def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
@@ -425,7 +438,18 @@ class CompilerFacts:
             value = artifacts.get(name) if artifacts else None
             return value if isinstance(value, dict) else None
 
-        return cls(output("ast"), output("annotated_ast"), output("external_calls_v1"))
+        loop_types = output(LOOP_TYPES_FORMAT)
+        return cls(
+            output("ast"),
+            output("annotated_ast"),
+            output("external_calls_v1"),
+            None
+            if loop_types is None
+            else tuple(
+                LoopType(loop["function"], loop["counter"], loop["type"], tuple(loop["bounds"]))
+                for loop in loop_types["loops"]
+            ),
+        )
 
 
 @dataclass

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from vyupgrade.models import CompilerFacts, LoopType
 from vyupgrade.rules import apply_rules
 
 
@@ -716,3 +717,24 @@ def f(stop: uint256):
 
     assert "range(stop, bound=" not in result.source
     assert any(diag.rule == "VYD014" for diag in result.diagnostics)
+
+
+def test_compiler_loop_types_are_used_only_when_every_loop_matches(config) -> None:
+    source = """# @version 0.3.1
+N: constant(int128) = 4
+
+@external
+def f(values: uint256[2]):
+    for value in values:
+        pass
+    for i in range(N):
+        pass
+"""
+    loops = (LoopType("f", "value", "uint256", ()), LoopType("f", "i", "uint256", (4,)))
+
+    matched = apply_rules(source, config(), compiler_facts=CompilerFacts(loop_types=loops)).source
+    assert "for value: uint256 in values:" in matched
+    assert "for i: uint256 in range(4):" in matched
+
+    unmatched = apply_rules(source, config(), compiler_facts=CompilerFacts(loop_types=loops[1:])).source
+    assert "for i: int128 in range(N):" in unmatched

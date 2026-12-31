@@ -140,7 +140,8 @@ modern Python interpreter.
   rewrites and diagnostics are otherwise covered by `VY120` and `VYD015`.
 - Named reentrancy locks removed: `VY090` and `VYD002`.
 - `enum` declarations replaced by `flag`: `VY030`.
-- Loop variables require type annotations: `VY070`.
+- Loop variables require type annotations: `VY070`. Range counters take the type the source
+  compiler gave them when it records one.
 - Struct instantiation uses keyword arguments: `VY060`.
 - Integer division uses `//`: `VY050` and `VYD004`.
 - Builtin constants removed: `VY012`.
@@ -247,7 +248,8 @@ modern Python interpreter.
   has an unsigned integer annotation, and adds a literal `bound=` when the
   original constant expression makes the iteration count provable.
 - Struct literals require keyword arguments: `VY060`.
-- Loop variables require type annotations: `VY070`.
+- Loop variables require type annotations: `VY070`. Range counters take the type the source
+  compiler gave them when it records one.
 - `enum` replaced by `flag`: `VY030` diagnoses by default and rewrites only
   with `--aggressive`.
 - Builtin constants removed: `VY012` rewrites `MAX_UINT256`, integer min/max
