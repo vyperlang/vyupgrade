@@ -113,6 +113,13 @@ def parse_version(raw: str | None) -> VyperVersion | None:
         return None
 
 
+def parse_public_version(raw: str | None) -> VyperVersion | None:
+    try:
+        return Version(Version(raw or "").public)
+    except InvalidVersion:
+        return None
+
+
 def exact_version(spec: str | None) -> VyperVersion | None:
     specifiers = _specifier_set(spec) if spec else None
     if specifiers is None:

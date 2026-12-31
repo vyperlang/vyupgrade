@@ -57,6 +57,7 @@ from .versions import (
     infer_pragma,
     known_versions_satisfying,
     legacy_prerelease_version,
+    parse_public_version,
     parse_version,
 )
 
@@ -3003,11 +3004,8 @@ def _locked_vyper_versions(contents: bytes) -> frozenset[VyperVersion]:
         match package:
             case {"name": str(name)} if _normalized_dependency_name(name) != "vyper":
                 continue
-            case {"name": str(), "version": str(version)}:
-                try:
-                    versions.add(Version(Version(version).public))
-                except InvalidVersion:
-                    return frozenset()
+            case {"name": str(), "version": str(version)} if parsed := parse_public_version(version):
+                versions.add(parsed)
             case _:
                 return frozenset()
     return frozenset(versions)

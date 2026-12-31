@@ -8,8 +8,9 @@ import pytest
 from vyupgrade import compiler, engine
 from vyupgrade.compiler import CompileResult
 from vyupgrade.engine import MigrationRequest, SourceCompileAttempt
-from vyupgrade.models import Config, Diagnostic, Fix, GeneratedFile, RewriteResult
+from vyupgrade.models import Config, DependencyContext, Diagnostic, Fix, GeneratedFile, RewriteResult
 from vyupgrade.validation import validation_exit_code
+from vyupgrade.versions import VyperVersion
 
 
 VALIDATION_ARTIFACTS = {"abi": [], "method_identifiers": {}, "layout": {}}
@@ -54,6 +55,34 @@ def test_bounded_request_preserves_cli_compiler_selection(tmp_path: Path) -> Non
         SourceCompileAttempt("0.4.0", ">0.3.10", "0.4.0"),
     )
     assert explicit.source_attempts == (SourceCompileAttempt(">0.3.10", ">0.3.10"),)
+
+
+@pytest.mark.parametrize("source_version", [None, ">=0.3.10,<0.5.0"])
+def test_prepare_keeps_blueprint_offset_with_locked_post_release(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source_version: str | None
+) -> None:
+    path = tmp_path / "Factory.vy"
+    original = """@external
+def make(blueprint: address) -> address:
+    return create_from_blueprint(blueprint)
+"""
+    result = CompileResult(
+        "passed",
+        artifacts=SOURCE_ARTIFACTS,
+        resolved_compiler="0.4.2.post1+vendor",
+        compiler_authority="project-lock",
+        dependency_context=DependencyContext(
+            mode="project",
+            locked_compiler_versions=frozenset({VyperVersion("0.4.2.post1")}),
+        ),
+    )
+    monkeypatch.setattr(engine, "compile_source_file", lambda *args: result)
+    config = _config(tmp_path, source_version=source_version)
+    request = engine.bounded_migration_request(path, original, config)
+
+    batch = engine.prepare_migrations((request,), config)
+
+    assert "return create_from_blueprint(blueprint)\n" in batch.files[0].rewrite.source
 
 
 def test_prepare_uses_first_passing_retry_and_its_rule_version(monkeypatch, tmp_path: Path) -> None:

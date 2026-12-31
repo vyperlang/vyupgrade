@@ -49,7 +49,7 @@ from .versions import (
     compiler_version_for_spec,
     default_evm_version_for_spec,
     infer_pragma,
-    parse_version,
+    parse_public_version,
 )
 
 
@@ -528,7 +528,7 @@ def _source_compiler_facts(result: CompileResult) -> CompilerFacts:
     context = result.dependency_context
     return CompilerFacts.from_artifacts(
         result.artifacts,
-        resolved_compiler_version=parse_version(result.resolved_compiler),
+        resolved_compiler_version=parse_public_version(result.resolved_compiler),
         compiler_authority=result.compiler_authority,
         locked_compiler_versions=context.locked_compiler_versions if context else frozenset(),
     )
