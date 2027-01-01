@@ -257,6 +257,28 @@ def f() -> bool:
     ) in result.source
 
 
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        ("assert x + 0 > len(b':')", "assert convert(x, uint256) + 0 > len(b':')"),
+        ("assert y == len(':') + x", "assert y == len(':') + convert(x, uint256)"),
+        ("if x + 1 > y: x = 0", "if convert(x, uint256) + 1 > y: x = 0"),
+        ("if y >= 1: x += 1", "if y >= 1: x += 1"),
+    ],
+)
+def test_narrow_unsigned_comparison_ends_at_the_suite_colon(
+    config, statement: str, expected: str
+) -> None:
+    source = f"""# @version 0.3.10
+@external
+def f(y: uint256):
+    x: uint8 = 1
+    {statement}
+"""
+
+    assert apply_rules(source, config()).source.endswith(f"    {expected}\n")
+
+
 def test_signed_constant_converted_in_unsigned_index_comparison(config) -> None:
     source = """# @version 0.2.8
 PRECISION: constant(int128) = 10 ** 18

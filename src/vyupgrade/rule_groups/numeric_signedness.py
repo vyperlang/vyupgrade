@@ -9,6 +9,7 @@ from ..analysis import (
     indexed_value_type,
     normalize_type,
     parse_source_facts,
+    top_level_colon,
 )
 from ..constant_evaluation import integer_constant_values
 from ..models import Diagnostic, Fix
@@ -661,7 +662,14 @@ def _narrow_unsigned_comparison_arithmetic_casts(
     for raw_line in source.splitlines(keepends=True):
         line = raw_line.rstrip("\n")
         code_line = line.split("#", 1)[0]
-        match = re.match(r"(?P<prefix>\s*(?:if|elif|assert|return)\s+)(?P<expr>[^:]+)", code_line)
+        code = "".join(
+            char if is_code else " "
+            for char, is_code in zip(line, mask[offset : offset + len(line)], strict=True)
+        )
+        # A one-line `if` has its body after the colon.
+        if (colon := top_level_colon(code)) is not None:
+            code_line = code_line[: colon + 1]
+        match = re.match(r"(?P<prefix>\s*(?:if|elif|assert|return)\s+)(?P<expr>.+?)(?P<suffix>:\s*)?$", code_line)
         if match is None or not any(op in match.group("expr") for op in (">=", "<=", ">", "<", "==", "!=")):
             offset += len(raw_line)
             continue
@@ -672,7 +680,7 @@ def _narrow_unsigned_comparison_arithmetic_casts(
         line_no = line_number(source, offset)
         vars_for_line = facts.vars_at_line(line_no)
         left = comparison.group("left").strip()
-        right = comparison.group("right").strip()
+        right = comparison.group("right").strip().removesuffix(":").strip()
         left_type = normalize_type(infer_expr_type(left, vars_for_line, facts) or "")
         right_type = normalize_type(infer_expr_type(right, vars_for_line, facts) or "")
         if _is_unsigned_integer_type(left_type) and not _is_unsigned_integer_type(right_type):

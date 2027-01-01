@@ -730,7 +730,7 @@ def _strip_default(type_part: str) -> str:
 def _function_signature_header(line: str) -> str:
     if not line.startswith("def "):
         return line
-    colon = _top_level_colon(line)
+    colon = top_level_colon(line)
     if colon is None:
         return line
     suffix = line[colon + 1 :].strip()
@@ -739,7 +739,7 @@ def _function_signature_header(line: str) -> str:
     return line[: colon + 1]
 
 
-def _top_level_colon(line: str) -> int | None:
+def top_level_colon(line: str) -> int | None:
     depth = 0
     quote: str | None = None
     for index, char in enumerate(line):
