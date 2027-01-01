@@ -722,6 +722,53 @@ def test_real_compilers_accept_prevrandao_of_either_type(
     assert contract.read_text().endswith(f"    return {expected}\n")
 
 
+@pytest.mark.parametrize(
+    ("version", "body", "expected"),
+    [
+        (
+            "0.3.10",
+            "amount: uint256 = 9\n    amount /= (block.prevrandao  # seed\n        )\n    return amount",
+            "amount //= convert((block.prevrandao  # seed\n        ), uint256)",
+        ),
+        (
+            "0.3.10",
+            "return ((block.  # seed\n        prevrandao) - 1) / 2",
+            "return (convert((block.  # seed\n        prevrandao), uint256) - 1) // 2",
+        ),
+        (
+            "0.3.10",
+            "return Beacon(msg.sender).draw(block.prevrandao)",
+            "return staticcall Beacon(msg.sender).draw(convert(block.prevrandao, uint256))",
+        ),
+        (
+            "^0.3.3",
+            "return Beacon(msg.sender).draw((block).difficulty)",
+            "return staticcall Beacon(msg.sender).draw(convert((block).prevrandao, uint256))",
+        ),
+    ],
+)
+def test_real_compilers_accept_arithmetic_and_calls_on_a_converted_prevrandao(
+    tmp_path: Path, version: str, body: str, expected: str
+) -> None:
+    (tmp_path / "Beacon.json").write_text(
+        json.dumps([{
+            "type": "function", "name": "draw", "stateMutability": "view",
+            "inputs": [{"name": "seed", "type": "uint256"}],
+            "outputs": [{"name": "", "type": "uint256"}],
+        }]),
+        encoding="utf-8",
+    )
+    contract = tmp_path / "Random.vy"
+    contract.write_text(
+        f"# @version {version}\nimport Beacon as Beacon\n\n"
+        f"@external\n@view\ndef f() -> uint256:\n    {body}\n",
+        encoding="utf-8",
+    )
+
+    assert main([str(contract), "--write", "--target-version", "0.4.3"]) == 0
+    assert expected in contract.read_text()
+
+
 def test_alpha_target_validation_uses_alpha_compiler(tmp_path: Path) -> None:
     contract = tmp_path / "sqrt.vy"
     contract.write_text(
