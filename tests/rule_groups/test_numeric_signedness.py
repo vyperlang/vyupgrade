@@ -276,6 +276,10 @@ def f() -> bool:
             "if y >= 1: ok = x == bitwise_and(M, 1) + 1",
             "if y >= 1: ok = convert(x, uint256) == (convert(M, uint256) & 1) + 1",
         ),
+        (
+            "if y >= 1: y = unsafe_add(M, 1) + 1",
+            "if y >= 1: y = unsafe_add(convert(M, uint256), 1) + 1",
+        ),
         ("if y >= 1: x += 1", "if y >= 1: x += 1"),
         ("if y >= 1 and xs[x] == 1: x += 1", "if y >= 1 and xs[x] == 1: x += 1"),
         ("if y >= 1: log Seen(x + 1)", "if y >= 1: log Seen(value=x + 1)"),

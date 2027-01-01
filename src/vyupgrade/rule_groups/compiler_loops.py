@@ -381,8 +381,15 @@ def line_operands(
         only_constants = all(
             text in constants or text.startswith(("max_value", "min_value")) for text in texts
         )
-        # The target refuses an assertion that it can fold to false.
-        if len(types) > 1 or (only_constants and isinstance(group, ast.Compare)):
+        # The target refuses an assertion that it can fold to false, and gives
+        # the arguments of an unsafe builtin a type by themselves.
+        needs_type = isinstance(group, ast.Compare) or any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id.startswith("unsafe_")
+            for node in ast.walk(group)
+        )
+        if len(types) > 1 or (only_constants and needs_type):
             operands.to_cast.extend(names)
         elif only_constants:
             operands.to_fold.extend(names)
