@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from ..models import Diagnostic, Fix
+from ..rule_helpers import unconverted_uses
 from ..rule_registry import Rule, RuleContext, crossing
 from ..source import line_number, span_is_code
 
@@ -34,15 +35,13 @@ def prevrandao_diagnostic(
     rule_context: RuleContext,
 ) -> tuple[str, list[Fix], list[Diagnostic]]:
     source = rule_context.source
-    mask = rule_context.code_mask
     diagnostics = [
         Diagnostic(
             "VYD010",
             line_number(source, match.start()),
             "block.prevrandao signature changed in 0.4.0; review manually",
         )
-        for match in re.finditer(r"\bblock\.prevrandao\b", source)
-        if span_is_code(mask, match.start(), match.end())
+        for match in unconverted_uses(source, rule_context.code_mask, "block.prevrandao")
     ]
     return source, [], diagnostics
 

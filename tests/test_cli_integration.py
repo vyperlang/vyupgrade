@@ -689,6 +689,39 @@ def test_legacy_erc4626_interface_getter_stub_compiles_but_width_is_unproven(
     ]
 
 
+@pytest.mark.parametrize(
+    ("version", "returns", "value", "compiler", "expected"),
+    [
+        ("0.3.10", "uint256", "block.prevrandao", "0.3.10", "convert(block.prevrandao, uint256)"),
+        ("0.3.3", "uint256", "block.difficulty", "0.3.3", "convert(block.prevrandao, uint256)"),
+        (">=0.3.10", "uint256", "block.prevrandao", "0.3.10", "convert(block.prevrandao, uint256)"),
+        (">=0.3.3", "uint256", "block.difficulty", "0.4.3", "convert(block.prevrandao, uint256)"),
+        (">=0.3.10", "bytes32", "block.prevrandao", "0.4.3", "block.prevrandao"),
+        (
+            "0.3.10", "int256", "convert(block.prevrandao, int256)", "0.3.10",
+            "convert(convert(block.prevrandao, uint256), int256)",
+        ),
+    ],
+)
+def test_real_compilers_accept_prevrandao_of_either_type(
+    tmp_path: Path, version: str, returns: str, value: str, compiler: str, expected: str
+) -> None:
+    contract = tmp_path / "Random.vy"
+    contract.write_text(
+        f"# @version {version}\n@external\n@view\ndef f() -> {returns}:\n    return {value}\n",
+        encoding="utf-8",
+    )
+    report = tmp_path / "report.json"
+
+    assert main(
+        [str(contract), "--write", "--target-version", "0.4.3", "--report-json", str(report)]
+    ) == 0
+    validation = json.loads(report.read_text())["files"][0]["validation"]
+    assert validation["source_compiler"] == compiler
+    assert validation["target_compile"] == "passed"
+    assert contract.read_text().endswith(f"    return {expected}\n")
+
+
 def test_alpha_target_validation_uses_alpha_compiler(tmp_path: Path) -> None:
     contract = tmp_path / "sqrt.vy"
     contract.write_text(

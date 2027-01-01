@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 from .analysis import SourceFacts, indexed_value_type
@@ -256,6 +257,15 @@ def replace_identifier_expr(
         edits.append(TextEdit(match.start(), match.end(), after))
         fixes.append(Fix(rule, line_number(source, match.start()), message, before, after))
     return apply_edits(source, edits), fixes
+
+
+def unconverted_uses(source: str, mask: list[bool], name: str) -> Iterator[re.Match[str]]:
+    """Uses of `name`, except as the argument of a `convert` to `uint256` or `bytes32`."""
+    use = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
+    converted = rf"(?<![\w.])convert\s*\(\s*{use}\s*,\s*(?:uint256|bytes32)\s*\)"
+    for match in re.finditer(rf"{converted}|(?P<use>{use})", source):
+        if match["use"] and span_is_code(mask, match.start(), match.end()):
+            yield match
 
 
 def literal_integer(value: str) -> bool:

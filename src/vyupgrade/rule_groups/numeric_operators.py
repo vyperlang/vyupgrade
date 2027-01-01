@@ -4,9 +4,13 @@ import re
 
 from ..analysis import infer_expr_type, is_integer_type
 from ..models import Diagnostic, Fix
-from ..rule_helpers import replace_identifier_expr as _replace_identifier_expr
+from ..rule_helpers import replace_identifier_expr as _replace_identifier_expr, unconverted_uses
 from ..rule_registry import Rule, RuleContext, crossing
 from ..source import TextEdit, apply_edits, code_mask, line_number, span_is_code
+from ..versions import VyperVersion
+
+
+_BYTES32_PREVRANDAO = VyperVersion("0.4.0b6")
 
 
 def _pre_04_expression_rewrites(
@@ -16,6 +20,9 @@ def _pre_04_expression_rewrites(
     current = source
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
+    if rule_context.is_enabled("VY135"):
+        current, new_fixes = _convert_prevrandao(rule_context)
+        fixes.extend(new_fixes)
     if rule_context.is_enabled("VY220"):
         current, new_fixes = _replace_identifier_expr(
             current,
@@ -34,6 +41,33 @@ def _pre_04_expression_rewrites(
         fixes.extend(new_fixes)
         diagnostics.extend(new_diagnostics)
     return current, fixes, diagnostics
+
+
+def _convert_prevrandao(rule_context: RuleContext) -> tuple[str, list[Fix]]:
+    source = rule_context.source
+    compiler = rule_context.compiler_facts.compiler_version
+    names: list[str] = []
+    if compiler is not None and compiler < _BYTES32_PREVRANDAO:
+        names.append("block.prevrandao")
+    # block.difficulty is a uint256 in every version, until VY220 renames it.
+    if rule_context.is_enabled("VY220"):
+        names.append("block.difficulty")
+    fixes: list[Fix] = []
+    edits: list[TextEdit] = []
+    for name in names:
+        for match in unconverted_uses(source, rule_context.code_mask, name):
+            converted = f"convert({name}, uint256)"
+            edits.append(TextEdit(match.start(), match.end(), converted))
+            fixes.append(
+                Fix(
+                    "VY135",
+                    line_number(source, match.start()),
+                    f"converted {name} to uint256; block.prevrandao is a bytes32 since 0.4.0",
+                    name,
+                    converted,
+                )
+            )
+    return apply_edits(source, edits), fixes
 
 
 def _remove_unary_plus(source: str) -> tuple[str, list[Fix]]:
@@ -121,6 +155,7 @@ RULES = (
         "pre_04_expression_rewrites",
         runner=_pre_04_expression_rewrites,
         changes=(
+            crossing("VY135", (0, 4, 0)),
             crossing("VY220", (0, 3, 7)),
             crossing("VY230", (0, 3, 8)),
             crossing("VY231", (0, 3, 8)),

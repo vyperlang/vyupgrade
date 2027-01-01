@@ -123,7 +123,7 @@ modern Python interpreter.
 
 ### v0.4.0b6
 
-- `block.prevrandao` signature changed to `bytes32`: `VYD001`.
+- `block.prevrandao` signature changed to `bytes32`: `VY135` and `VYD010`.
 
 ### v0.4.0b5
 
@@ -300,7 +300,10 @@ modern Python interpreter.
 - Imported events auto-exported: no-op. This changes module composition rather
   than legacy source spelling.
 - Decimal feature flag required: `VYD001`.
-- `block.prevrandao` type changed: `VYD010`.
+- `block.prevrandao` type changed: `VY135` rewrites it to
+  `convert(block.prevrandao, uint256)` when a compiler older than `0.4.0b6`
+  accepted the source, and converts each `block.difficulty` that `VY220`
+  renames. `VYD010` flags the uses left as `bytes32`.
 
 ## v0.3.x
 
