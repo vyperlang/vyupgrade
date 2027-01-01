@@ -443,6 +443,17 @@ def _constant_types(part: ast.expr, constants: dict[str, IntegerConstant]) -> se
     return types
 
 
+def is_bound_of_type(
+    bound: str, type_name: str, constants: dict[str, IntegerConstant]
+) -> bool:
+    """Return whether the target accepts a bound that the old compiler folded as this type."""
+    part = ast.parse(f"({bound}\n)", mode="eval").body
+    if any(isinstance(step, ast.Name) and step.id not in constants for step in _steps(part)):
+        return False
+    values = {name: constant.value for name, constant in constants.items()}
+    return _constant_types(part, constants) <= {type_name} and _is_valid(part, type_name, values)
+
+
 def _is_valid(part: ast.expr, type_name: str, values: dict[str, int]) -> bool:
     """Return whether the target can evaluate every step of a constant part in one type."""
     for step in _steps(part):

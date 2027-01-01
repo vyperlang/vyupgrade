@@ -3,8 +3,8 @@
 ## Unreleased
 
 - Take range loop counter types from the source compiler when it is older than
-  `0.4.0` and records them (`VY070`). A constant bound of another type becomes
-  its value, as in `for i: uint256 in range(4)`.
+  `0.4.0` and records them (`VY070`). A constant bound that isn't valid in that
+  type becomes its value, as in `for i: uint256 in range(4)`.
 - In those loops, cast the constant next to a counter to the counter's type and
   never the counter (`VY052`), as in `i + 1 == convert(N, int128)`. A constant
   expression that isn't valid in one declared type becomes its value.

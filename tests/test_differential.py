@@ -189,6 +189,42 @@ def f(x: uint8) -> uint8:
     assert [_outcome(d, "f(uint8)", 250) for d in deployments] == ["revert"] * 2
 
 
+def test_folded_range_bounds_take_the_counter_type(tmp_path):
+    deployments = _migration_pair(tmp_path, """# @version 0.3.10
+N: constant(uint256) = 2
+
+@external
+def signed_length() -> int128:
+    total: int128 = 0
+    for i in range(len(b"abcd")):
+        total += i
+    return total
+
+@external
+def narrow_shift() -> uint8:
+    total: uint8 = 0
+    for i in range(shift(1, N)):
+        total += i
+    return total
+
+@external
+def unsigned_abs() -> uint256:
+    total: uint256 = 0
+    for i in range(1, abs(-4)):
+        total += i
+    return total
+
+@external
+def negative_step() -> uint256:
+    total: uint256 = 0
+    for i in range(N - 5 + 7):
+        total += i
+    return total
+""")
+    for signature in ("signed_length()", "narrow_shift()", "unsigned_abs()", "negative_step()"):
+        assert [_outcome(d, signature) for d in deployments] == [6] * 2
+
+
 def test_loop_operands_keep_the_counter_type(tmp_path):
     deployments = _migration_pair(tmp_path, """# @version 0.3.1
 N: constant(uint256) = 2

@@ -27,7 +27,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .compiler_loops import compiler_loops, declared_constants
+from .compiler_loops import compiler_loops, declared_constants, is_bound_of_type
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
     is_unsigned_integer_type as _is_unsigned_integer_type,
@@ -80,17 +80,10 @@ def _compiler_typed_range_loops(
         header_edits = [TextEdit(counter_end, counter_end, f": {counter_type}")]
         for argument, value in zip(_range_arguments(loop.header), loop.evidence.bounds, strict=False):
             # Old compilers fold a constant bound to a number without a type, so
-            # its declared type need not be the counter's.
-            types = {
-                constants[token.string].type if token.string in constants else token.string
-                for token in argument
-            }
-            if value is not None and any(
-                is_integer_type(type_name) and type_name != counter_type for type_name in types
-            ):
-                header_edits.append(
-                    TextEdit(offset(argument[0].start), offset(argument[-1].end), str(value))
-                )
+            # the target may not accept its text as the counter's type.
+            bound = slice(offset(argument[0].start), offset(argument[-1].end))
+            if value is not None and not is_bound_of_type(source[bound], counter_type, constants):
+                header_edits.append(TextEdit(bound.start, bound.stop, str(value)))
         before = source[start:end]
         after = apply_edits(
             before,
