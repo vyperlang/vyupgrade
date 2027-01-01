@@ -6,7 +6,7 @@ import ast
 import math
 import re
 import tokenize
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import takewhile
@@ -325,10 +325,21 @@ def _operand_groups(tree: ast.AST) -> Iterator[ast.AST]:
             yield from _operand_groups(node)
 
 
-def mixed_type_operands(
-    line: str, infer_type: Callable[[str], str | None]
-) -> list[tuple[int, int]]:
-    """Return the operands beside one of another type; all of a line Python can't parse."""
+@dataclass(frozen=True)
+class LineOperands:
+    """Spans of a line's operands that can't stay as they are."""
+
+    to_cast: list[tuple[int, int]]
+    to_fold: list[tuple[int, int]]
+
+
+def line_operands(
+    line: str, infer_type: Callable[[str], str | None], constants: Collection[str]
+) -> LineOperands:
+    """Cast operands beside one of another type, fold those with only constants beside them.
+
+    All of a line that Python can't parse is to cast.
+    """
     statement = line.lstrip()
     indent = len(line) - len(statement)
     try:
@@ -336,7 +347,7 @@ def mixed_type_operands(
             re.sub(r"^elif\b|\blog\b", lambda word: _PYTHON_WORDS[word[0]], statement)
         )
     except SyntaxError:
-        return [(0, len(line))]
+        return LineOperands([(0, len(line))], [])
 
     def span(node: ast.expr) -> tuple[int, int]:
         assert node.end_col_offset is not None
@@ -345,27 +356,37 @@ def mixed_type_operands(
             indent + ast_offset(statement, [0], 1, node.end_col_offset),
         )
 
-    def types(operand: ast.AST) -> Iterator[str]:
-        # A power, shift or conditional has the types of what it is made of.
-        nodes = ast.walk(operand) if isinstance(operand, (ast.BinOp, ast.IfExp)) else [operand]
-        for node in nodes:
-            if isinstance(node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)):
-                text = line[slice(*span(node))]
-                yield infer_type(text) or text
-
-    mixed = []
+    operands = LineOperands([], [])
     for group in _operand_groups(tree):
-        leaves = list(_leaves(group))
-        group_types = {name for leaf in leaves for name in types(leaf)}
-        for part, _value in _constant_parts(group, {}):
-            group_types |= _constant_types(part, {})
-        if len(group_types) > 1:
-            mixed += [
-                span(leaf)
-                for leaf in leaves
-                if isinstance(leaf, (ast.Name, ast.Attribute, ast.BinOp, ast.IfExp))
-            ]
-    return mixed
+        leaves = [leaf for leaf in _leaves(group) if isinstance(leaf, ast.expr)]
+        texts = {
+            line[slice(*span(node))]
+            for leaf in leaves
+            # A power, shift or conditional has the types of what it is made of.
+            for node in (ast.walk(leaf) if isinstance(leaf, (ast.BinOp, ast.IfExp)) else [leaf])
+            if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript, ast.Call))
+        }
+        types = {infer_type(text) or text for text in texts} | {
+            _FOLDED_BUILTIN_TYPES[node.func.id]
+            for node in ast.walk(group)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _FOLDED_BUILTIN_TYPES
+        }
+        names = [
+            span(leaf)
+            for leaf in leaves
+            if isinstance(leaf, (ast.Name, ast.Attribute, ast.BinOp, ast.IfExp))
+        ]
+        only_constants = all(
+            text in constants or text.startswith(("max_value", "min_value")) for text in texts
+        )
+        # The target refuses an assertion that it can fold to false.
+        if len(types) > 1 or (only_constants and isinstance(group, ast.Compare)):
+            operands.to_cast.extend(names)
+        elif only_constants:
+            operands.to_fold.extend(names)
+    return operands
 
 
 def _constant_parts(node: ast.AST, values: dict[str, int]) -> Iterator[tuple[ast.expr, int]]:

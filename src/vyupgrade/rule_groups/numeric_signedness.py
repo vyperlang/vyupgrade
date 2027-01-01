@@ -31,7 +31,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .compiler_loops import counter_operands, mixed_type_operands, typed_range_loops
+from .compiler_loops import LineOperands, counter_operands, line_operands, typed_range_loops
 from .numeric_casts import inside_convert_call
 from .numeric_types import (
     integer_value_fits_type,
@@ -696,11 +696,13 @@ def _narrow_unsigned_comparison_arithmetic_casts(
             for char, is_code in zip(line, mask[offset : offset + len(line)], strict=True)
         )
         # In a one-line `if`, the peer may be the type of another part of the line.
-        castable = (
-            [(0, len(line))]
+        operands = (
+            LineOperands([(0, len(line))], [])
             if top_level_colon(code) is None
-            else mixed_type_operands(
-                line, partial(infer_expr_type, vars_for_line=vars_for_line, facts=facts)
+            else line_operands(
+                line,
+                partial(infer_expr_type, vars_for_line=vars_for_line, facts=facts),
+                facts.global_vars,
             )
         )
         for name, type_name in sorted(vars_for_line.items(), key=lambda item: len(item[0]), reverse=True):
@@ -711,17 +713,24 @@ def _narrow_unsigned_comparison_arithmetic_casts(
                 end = target_start + name_match.end()
                 if inside_convert_call(source, start) or not span_is_code(mask, start, end):
                     continue
-                if not any(
-                    offset + left <= start and end <= offset + right for left, right in castable
-                ):
+                to_cast, to_fold = (
+                    any(offset + left <= start and end <= offset + right for left, right in spans)
+                    for spans in (operands.to_cast, operands.to_fold)
+                )
+                if not to_cast and not to_fold:
                     continue
                 replacement = f"convert({name}, {target_type})"
+                message = "converted narrow unsigned comparison operand to peer type"
+                # The old compiler folded a constant, so its value fits wherever it stands.
+                if not to_cast and name in facts.module_integer_constants:
+                    replacement = str(facts.module_integer_constants[name])
+                    message = "replaced constant with the value the old compiler folded it to"
                 edits.append(TextEdit(start, end, replacement))
                 fixes.append(
                     Fix(
                         "VY052",
                         line_no,
-                        "converted narrow unsigned comparison operand to peer type",
+                        message,
                         name,
                         replacement,
                     )

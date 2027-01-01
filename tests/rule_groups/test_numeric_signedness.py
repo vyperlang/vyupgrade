@@ -265,20 +265,33 @@ def f() -> bool:
         ("if ok: return x % 10 > N", "if ok: return convert(x, uint256) % 10 > N"),
         ("if ok: ok = x % 10 > N", "if ok: ok = convert(x, uint256) % 10 > N"),
         ("if y >= 1: x += xs[x % N]", "if y >= 1: x += xs[convert(x, uint256) % N]"),
+        ("if y >= 1: y = M + 1", "if y >= 1: y = 3 + 1"),
+        ("if y >= 1: x = M + 1", "if y >= 1: x = 3 + 1"),
+        ("if y >= 1: x = x * M", "if y >= 1: x = x * M"),
+        (
+            "if y >= 1: assert M + 1 <= M",
+            "if y >= 1: assert convert(M, uint256) + 1 <= convert(M, uint256)",
+        ),
+        (
+            "if y >= 1: ok = x == bitwise_and(M, 1) + 1",
+            "if y >= 1: ok = convert(x, uint256) == (convert(M, uint256) & 1) + 1",
+        ),
         ("if y >= 1: x += 1", "if y >= 1: x += 1"),
         ("if y >= 1 and xs[x] == 1: x += 1", "if y >= 1 and xs[x] == 1: x += 1"),
         ("if y >= 1: log Seen(x + 1)", "if y >= 1: log Seen(value=x + 1)"),
     ],
 )
-def test_narrow_unsigned_comparison_casts_only_mixed_operands(
+def test_narrow_unsigned_comparison_types_one_line_operands(
     config, statement: str, expected: str
 ) -> None:
     source = f"""# @version 0.3.10
 event Seen:
     value: uint8
 N: constant(uint256) = 4
+M: constant(uint8) = 3
 @external
-def f(y: uint256, ok: bool) -> bool:
+def f(a: uint256, ok: bool) -> bool:
+    y: uint256 = a
     x: uint8 = 1
     xs: uint8[9] = empty(uint8[9])
     {statement}
