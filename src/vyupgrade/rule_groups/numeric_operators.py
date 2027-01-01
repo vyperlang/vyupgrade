@@ -60,7 +60,9 @@ def _convert_prevrandao(rule_context: RuleContext) -> tuple[str, list[Fix]]:
             if use.is_cast_to_uint256 or use.start in plain_bytes32_casts:
                 continue
             before = source[use.start : use.end]
-            edits.append(TextEdit(use.start, use.start, "convert("))
+            # `return(block.prevrandao)` has no space to keep `convert` apart.
+            gap = " " if re.match(r"\w", source[use.start - 1 : use.start]) else ""
+            edits.append(TextEdit(use.start, use.start, f"{gap}convert("))
             edits.append(TextEdit(use.end, use.end, ", uint256)"))
             fixes.append(
                 Fix(

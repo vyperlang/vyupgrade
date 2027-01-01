@@ -106,6 +106,28 @@ def test_difficulty_is_converted_in_every_spelling(config, before: str, after: s
 
 
 @pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("return(block.prevrandao)", "return convert((block.prevrandao), uint256)"),
+        ("return(block.prevrandao) / 2", "return convert((block.prevrandao), uint256) // 2"),
+        ("return(block).prevrandao", "return convert((block).prevrandao, uint256)"),
+        (
+            "return (block.  # seed\n        prevrandao) / 10",
+            "return convert((block.  # seed\n        prevrandao), uint256) // 10",
+        ),
+        (
+            "return 10 / (\n        block.prevrandao)",
+            "return 10 // convert((\n        block.prevrandao), uint256)",
+        ),
+    ],
+)
+def test_converted_prevrandao_fits_its_statement(config, before: str, after: str) -> None:
+    result = _rewrite(config, "0.3.10", before, "0.3.10")
+
+    assert f"    {after}\n" in result.source
+
+
+@pytest.mark.parametrize(
     ("version", "compiler", "body", "flagged"),
     [
         (">=0.3.10", "0.4.3", "x: bytes32 = block.prevrandao", True),
