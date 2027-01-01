@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from ..models import Diagnostic, Fix
-from ..rule_helpers import unconverted_uses
+from ..rule_helpers import unconverted_block_uses
 from ..rule_registry import Rule, RuleContext, crossing
 from ..source import line_number, span_is_code
 
@@ -38,10 +38,10 @@ def prevrandao_diagnostic(
     diagnostics = [
         Diagnostic(
             "VYD010",
-            line_number(source, match.start()),
+            line_number(source, start),
             "block.prevrandao signature changed in 0.4.0; review manually",
         )
-        for match in unconverted_uses(source, rule_context.code_mask, "block.prevrandao")
+        for start, _end in unconverted_block_uses(source, "prevrandao")
     ]
     return source, [], diagnostics
 

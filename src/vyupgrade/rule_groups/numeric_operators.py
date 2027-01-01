@@ -4,7 +4,10 @@ import re
 
 from ..analysis import infer_expr_type, is_integer_type
 from ..models import Diagnostic, Fix
-from ..rule_helpers import replace_identifier_expr as _replace_identifier_expr, unconverted_uses
+from ..rule_helpers import (
+    replace_identifier_expr as _replace_identifier_expr,
+    unconverted_block_uses,
+)
 from ..rule_registry import Rule, RuleContext, crossing
 from ..source import TextEdit, apply_edits, code_mask, line_number, span_is_code
 from ..versions import VyperVersion
@@ -46,24 +49,24 @@ def _pre_04_expression_rewrites(
 def _convert_prevrandao(rule_context: RuleContext) -> tuple[str, list[Fix]]:
     source = rule_context.source
     compiler = rule_context.compiler_facts.compiler_version
-    names: list[str] = []
+    members: list[str] = []
     if compiler is not None and compiler < _BYTES32_PREVRANDAO:
-        names.append("block.prevrandao")
+        members.append("prevrandao")
     # block.difficulty is a uint256 in every version, until VY220 renames it.
     if rule_context.is_enabled("VY220"):
-        names.append("block.difficulty")
+        members.append("difficulty")
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
-    for name in names:
-        for match in unconverted_uses(source, rule_context.code_mask, name):
-            converted = f"convert({name}, uint256)"
-            edits.append(TextEdit(match.start(), match.end(), converted))
+    for member in members:
+        for start, end in unconverted_block_uses(source, member):
+            converted = f"convert(block.{member}, uint256)"
+            edits.append(TextEdit(start, end, converted))
             fixes.append(
                 Fix(
                     "VY135",
-                    line_number(source, match.start()),
-                    f"converted {name} to uint256; block.prevrandao is a bytes32 since 0.4.0",
-                    name,
+                    line_number(source, start),
+                    f"converted block.{member} to uint256, its type before 0.4.0",
+                    source[start:end],
                     converted,
                 )
             )

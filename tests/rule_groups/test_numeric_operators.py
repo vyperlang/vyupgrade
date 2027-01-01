@@ -55,6 +55,27 @@ def _rewrite(config, version: str, body: str, compiler: str | None = None, **set
             ">=0.3.3", "0.4.3", "x: uint256 = block.difficulty",
             "x: uint256 = convert(block.prevrandao, uint256)",
         ),
+        (
+            "0.3.10", "0.3.10", "x: int256 = convert(block . prevrandao, int256)",
+            "x: int256 = convert(convert(block.prevrandao, uint256), int256)",
+        ),
+        (
+            "0.3.3", "0.3.3", "x: uint256 = block .difficulty",
+            "x: uint256 = convert(block.prevrandao, uint256)",
+        ),
+        (
+            "0.3.3", "0.3.3", "x: uint256 = convert(block.difficulty, uint256,)",
+            "x: uint256 = convert(block.prevrandao, uint256,)",
+        ),
+        (
+            "0.3.3", "0.3.3", "x: uint256 = convert((block.difficulty), uint256)",
+            "x: uint256 = convert((block.prevrandao), uint256)",
+        ),
+        (
+            "0.3.3", "0.3.3",
+            "x: uint256 = convert(\n        block.difficulty,  # a, b\n        uint256)",
+            "x: uint256 = convert(\n        block.prevrandao,  # a, b\n        uint256)",
+        ),
     ],
 )
 def test_prevrandao_keeps_its_uint256_value(
@@ -84,6 +105,19 @@ def test_prevrandao_is_kept_without_evidence_of_a_uint256(
 
     assert f"    {body}\n" in result.source
     assert any(diagnostic.rule == "VYD010" for diagnostic in result.diagnostics) is flagged
+
+
+@pytest.mark.parametrize(
+    "line", ["import block.prevrandao as Beacon", "from block.prevrandao import Beacon"]
+)
+def test_import_path_named_like_prevrandao_is_kept(config, line: str) -> None:
+    facts = CompilerFacts(compiler_version=VyperVersion("0.3.10"))
+    source = f"# @version 0.3.10\n{line}\n"
+
+    result = apply_rules(source, config(target_version="0.4.3"), compiler_facts=facts)
+
+    assert f"{line}\n" in result.source
+    assert not any(diagnostic.rule == "VYD010" for diagnostic in result.diagnostics)
 
 
 @pytest.mark.parametrize(

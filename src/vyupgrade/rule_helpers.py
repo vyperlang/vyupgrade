@@ -16,6 +16,7 @@ from .source import (
     line_number,
     line_offsets as line_offsets,
     line_starts_in_code,
+    logical_statement_tokens,
     span_is_code,
 )
 from .versions import MigrationContext, VyperVersion
@@ -259,13 +260,36 @@ def replace_identifier_expr(
     return apply_edits(source, edits), fixes
 
 
-def unconverted_uses(source: str, mask: list[bool], name: str) -> Iterator[re.Match[str]]:
-    """Uses of `name`, except as the argument of a `convert` to `uint256` or `bytes32`."""
-    use = rf"(?<![\w.]){re.escape(name)}(?![\w.])"
-    converted = rf"(?<![\w.])convert\s*\(\s*{use}\s*,\s*(?:uint256|bytes32)\s*\)"
-    for match in re.finditer(rf"{converted}|(?P<use>{use})", source):
-        if match["use"] and span_is_code(mask, match.start(), match.end()):
-            yield match
+def unconverted_block_uses(source: str, member: str) -> Iterator[tuple[int, int]]:
+    """Spans of `block.<member>`, except directly inside a `convert` to `uint256` or `bytes32`."""
+    offsets = line_offsets(source)
+    for statement in logical_statement_tokens(source):
+        words = [token.string for token in statement]
+        if words[0] in {"import", "from"}:
+            continue
+        for start in range(len(words) - 2):
+            end = start + 3
+            if (
+                words[start:end] != ["block", ".", member]
+                or words[start - 1 : start] == ["."]
+                or _is_converted(words, start, end)
+            ):
+                continue
+            first, last = statement[start], statement[end - 1]
+            yield (
+                offsets[first.start[0] - 1] + first.start[1],
+                offsets[last.end[0] - 1] + last.end[1],
+            )
+
+
+def _is_converted(words: list[str], start: int, end: int) -> bool:
+    while words[start - 1 : start] == ["("] and words[end : end + 1] == [")"]:
+        start, end = start - 1, end + 1
+    return (
+        words[max(start - 2, 0) : start] == ["convert", "("]
+        and words[end : end + 1] == [","]
+        and words[end + 1 : end + 2] in (["uint256"], ["bytes32"])
+    )
 
 
 def literal_integer(value: str) -> bool:
