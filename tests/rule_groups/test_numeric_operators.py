@@ -55,27 +55,6 @@ def _rewrite(config, version: str, body: str, compiler: str | None = None, **set
             ">=0.3.3", "0.4.3", "x: uint256 = block.difficulty",
             "x: uint256 = convert(block.prevrandao, uint256)",
         ),
-        (
-            "0.3.10", "0.3.10", "x: int256 = convert(block . prevrandao, int256)",
-            "x: int256 = convert(convert(block.prevrandao, uint256), int256)",
-        ),
-        (
-            "0.3.3", "0.3.3", "x: uint256 = block .difficulty",
-            "x: uint256 = convert(block.prevrandao, uint256)",
-        ),
-        (
-            "0.3.3", "0.3.3", "x: uint256 = convert(block.difficulty, uint256,)",
-            "x: uint256 = convert(block.prevrandao, uint256,)",
-        ),
-        (
-            "0.3.3", "0.3.3", "x: uint256 = convert((block.difficulty), uint256)",
-            "x: uint256 = convert((block.prevrandao), uint256)",
-        ),
-        (
-            "0.3.3", "0.3.3",
-            "x: uint256 = convert(\n        block.difficulty,  # a, b\n        uint256)",
-            "x: uint256 = convert(\n        block.prevrandao,  # a, b\n        uint256)",
-        ),
     ],
 )
 def test_prevrandao_keeps_its_uint256_value(
@@ -88,11 +67,51 @@ def test_prevrandao_keeps_its_uint256_value(
 
 
 @pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("block . difficulty", "convert(block . prevrandao, uint256)"),
+        ("(block).difficulty", "convert((block).prevrandao, uint256)"),
+        ("((block.difficulty))", "convert(((block.prevrandao)), uint256)"),
+        ("f(block.difficulty)", "f(convert(block.prevrandao, uint256))"),
+        (
+            "(block.  # seed\n        difficulty)",
+            "convert((block.  # seed\n        prevrandao), uint256)",
+        ),
+        (
+            "convert((block).difficulty, int256)",
+            "convert(convert((block).prevrandao, uint256), int256)",
+        ),
+        ("convert(block.difficulty, uint256,)", "convert(block.prevrandao, uint256,)"),
+        ("convert(block .difficulty, uint256)", "convert(block .prevrandao, uint256)"),
+        ("(convert)((block.difficulty), (uint256))", "(convert)((block.prevrandao), (uint256))"),
+        (
+            "convert(block.difficulty,  # a, b\n        uint256)",
+            "convert(block.prevrandao,  # a, b\n        uint256)",
+        ),
+        (
+            "convert((block.difficulty), bytes32)",
+            "convert(convert((block.prevrandao), uint256), bytes32)",
+        ),
+        (
+            "convert(block.difficulty,  # seed\n        bytes32)",
+            "convert(convert(block.prevrandao, uint256),  # seed\n        bytes32)",
+        ),
+    ],
+)
+def test_difficulty_is_converted_in_every_spelling(config, before: str, after: str) -> None:
+    result = _rewrite(config, "0.3.3", f"x = {before}", "0.3.3")
+
+    assert f"    x = {after}\n" in result.source
+    assert not result.diagnostics
+
+
+@pytest.mark.parametrize(
     ("version", "compiler", "body", "flagged"),
     [
         (">=0.3.10", "0.4.3", "x: bytes32 = block.prevrandao", True),
         (">=0.3.10", "0.4.0b6", "x: bytes32 = block.prevrandao", True),
         ("0.3.10", None, "x: uint256 = block.prevrandao", True),
+        ("0.3.10", None, "x: int256 = convert((block).prevrandao, int256)", True),
         (">=0.3.10", "0.4.3", "x: uint256 = convert(block.prevrandao, uint256)", False),
         ("0.3.10", "0.3.10", "x: uint256 = block.difficulty", False),
         ("0.3.10", "0.3.10", 'x: String[16] = "block.prevrandao"  # block.prevrandao', False),
@@ -108,11 +127,16 @@ def test_prevrandao_is_kept_without_evidence_of_a_uint256(
 
 
 @pytest.mark.parametrize(
-    "line", ["import block.prevrandao as Beacon", "from block.prevrandao import Beacon"]
+    "line",
+    [
+        "import block.prevrandao as Beacon",
+        "from block.prevrandao import Beacon",
+        "import block.difficulty as Beacon",
+    ],
 )
-def test_import_path_named_like_prevrandao_is_kept(config, line: str) -> None:
-    facts = CompilerFacts(compiler_version=VyperVersion("0.3.10"))
-    source = f"# @version 0.3.10\n{line}\n"
+def test_import_path_named_like_a_block_member_is_kept(config, line: str) -> None:
+    facts = CompilerFacts(compiler_version=VyperVersion("0.3.3"))
+    source = f"# @version 0.3.3\n{line}\n"
 
     result = apply_rules(source, config(target_version="0.4.3"), compiler_facts=facts)
 

@@ -3,17 +3,17 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
+from keyword import iskeyword
 from pathlib import Path
 
 from .analysis import SourceFacts, indexed_value_type
 from .models import Config, Fix
 from .source import (
     TextEdit,
-    apply_edits,
     code_mask,
     find_matching,
     find_matching_open as find_matching_open,
-    line_number,
     line_offsets as line_offsets,
     line_starts_in_code,
     logical_statement_tokens,
@@ -242,54 +242,68 @@ def nested_under_config_path(path: Path, config: Config) -> bool:
     return path.parent != Path(".")
 
 
-def replace_identifier_expr(
-    source: str,
-    before: str,
-    after: str,
-    rule: str,
-    message: str,
-) -> tuple[str, list[Fix]]:
-    fixes: list[Fix] = []
-    edits: list[TextEdit] = []
-    mask = code_mask(source)
-    for match in re.finditer(rf"(?<![\w.]){re.escape(before)}(?![\w.])", source):
-        if not span_is_code(mask, match.start(), match.end()):
-            continue
-        edits.append(TextEdit(match.start(), match.end(), after))
-        fixes.append(Fix(rule, line_number(source, match.start()), message, before, after))
-    return apply_edits(source, edits), fixes
+@dataclass(frozen=True)
+class BlockUse:
+    """A `block.<member>` expression, including parentheses around it."""
+
+    start: int
+    end: int
+    member_start: int
+    is_cast_to_uint256: bool
 
 
-def unconverted_block_uses(source: str, member: str) -> Iterator[tuple[int, int]]:
-    """Spans of `block.<member>`, except directly inside a `convert` to `uint256` or `bytes32`."""
+@dataclass(frozen=True)
+class _Part:
+    text: str
+    start: int
+    end: int
+    last_start: int
+
+
+def block_uses(source: str, member: str) -> Iterator[BlockUse]:
+    name = f"block.{member}"
     offsets = line_offsets(source)
     for statement in logical_statement_tokens(source):
-        words = [token.string for token in statement]
-        if words[0] in {"import", "from"}:
+        if statement[0].string in {"import", "from"}:
             continue
-        for start in range(len(words) - 2):
-            end = start + 3
-            if (
-                words[start:end] != ["block", ".", member]
-                or words[start - 1 : start] == ["."]
-                or _is_converted(words, start, end)
-            ):
-                continue
-            first, last = statement[start], statement[end - 1]
-            yield (
-                offsets[first.start[0] - 1] + first.start[1],
-                offsets[last.end[0] - 1] + last.end[1],
-            )
+        parts: list[_Part] = []
+        for token in statement:
+            start = offsets[token.start[0] - 1] + token.start[1]
+            end = offsets[token.end[0] - 1] + token.end[1]
+            parts.append(_Part(token.string, start, end, start))
+            _join_last_parts(parts, member)
+        texts = [part.text for part in parts]
+        for index, part in enumerate(parts):
+            if part.text == name:
+                yield BlockUse(
+                    part.start,
+                    part.end,
+                    part.last_start,
+                    texts[max(index - 2, 0) : index] == ["convert", "("]
+                    and texts[index + 1 : index + 3] == [",", "uint256"],
+                )
 
 
-def _is_converted(words: list[str], start: int, end: int) -> bool:
-    while words[start - 1 : start] == ["("] and words[end : end + 1] == [")"]:
-        start, end = start - 1, end + 1
-    return (
-        words[max(start - 2, 0) : start] == ["convert", "("]
-        and words[end : end + 1] == [","]
-        and words[end + 1 : end + 2] in (["uint256"], ["bytes32"])
-    )
+def _join_last_parts(parts: list[_Part], member: str) -> None:
+    """Join `block.<member>`, and a name with the parentheses that only group it."""
+    if [part.text for part in parts[-3:]] == ["block", ".", member] and (
+        len(parts) == 3 or parts[-4].text != "."
+    ):
+        first, _dot, last = parts[-3:]
+        parts[-3:] = [_Part(f"block.{member}", first.start, last.end, last.start)]
+    elif (
+        len(parts) >= 3
+        and parts[-3].text == "("
+        and parts[-1].text == ")"
+        and _is_name(parts[-2].text)
+        and not (len(parts) > 3 and (_is_name(parts[-4].text) or parts[-4].text in {")", "]"}))
+    ):
+        opening, inner, closing = parts[-3:]
+        parts[-3:] = [_Part(inner.text, opening.start, closing.end, inner.last_start)]
+
+
+def _is_name(text: str) -> bool:
+    return text.replace(".", "").isidentifier() and not iskeyword(text)
 
 
 def literal_integer(value: str) -> bool:
