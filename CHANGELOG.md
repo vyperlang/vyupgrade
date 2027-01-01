@@ -8,6 +8,7 @@
 - In those loops, cast the constant next to a counter to the counter's type and
   never the counter (`VY052`), as in `i + 1 == convert(N, int128)`. A constant
   expression that isn't valid in one declared type becomes its value.
+  Conversions of a counter that the source wrote are kept.
 
 ## 0.11.0 - 2026-11-18
 

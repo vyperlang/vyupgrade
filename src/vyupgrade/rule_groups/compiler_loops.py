@@ -8,7 +8,9 @@ import tokenize
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from fractions import Fraction
+from itertools import takewhile
 
+from ..analysis import is_integer_type
 from ..constant_evaluation import eval_integer_binary, eval_integer_constant_expr
 from ..models import Fix, IntegerConstant, LoopType
 from ..rule_registry import RuleContext
@@ -86,37 +88,65 @@ class CompilerLoop:
         return [token.string for token in self.header[2 : 2 + len(words)]] == list(words)
 
 
+@dataclass(frozen=True)
+class _Statement:
+    indent: int
+    tokens: list[tokenize.TokenInfo]
+
+
 def compiler_loops(rule_context: RuleContext) -> list[CompilerLoop]:
     """Pair the current loops with the compiler's; none are returned if any differs."""
     evidence = rule_context.compiler_facts.loop_types
     if not evidence:
         return []
-    statements = list(logical_statement_tokens(rule_context.source))
+    statements = [
+        statement
+        for tokens in logical_statement_tokens(rule_context.source)
+        for statement in _split_one_line_block(tokens)
+    ]
     function = ""
     headers: list[tuple[str, int]] = []
-    for index, tokens in enumerate(statements):
-        if tokens[0].string == "def":
-            function = tokens[1].string
-        elif tokens[0].string == "for":
+    for index, statement in enumerate(statements):
+        if statement.tokens[0].string == "def":
+            function = statement.tokens[1].string
+        elif statement.tokens[0].string == "for":
             headers.append((function, index))
-    if [(function, statements[index][1].string) for function, index in headers] != [
+    if [(function, statements[index].tokens[1].string) for function, index in headers] != [
         (loop.function, loop.counter) for loop in evidence
     ]:
         return []
     return [
-        CompilerLoop(statements[index], _body(statements, index), loop)
+        CompilerLoop(statements[index].tokens, _body(statements, index), loop)
         for (_function, index), loop in zip(headers, evidence, strict=True)
     ]
 
 
-def _body(
-    statements: list[list[tokenize.TokenInfo]], header: int
-) -> list[list[tokenize.TokenInfo]]:
-    column = statements[header][0].start[1]
-    end = header + 1
-    while end < len(statements) and statements[end][0].start[1] > column:
-        end += 1
-    return statements[header + 1 : end]
+def _split_one_line_block(tokens: list[tokenize.TokenInfo]) -> list[_Statement]:
+    """Split a one-line `for` or `else`, which Python can't parse alone, from its body."""
+    indent = tokens[0].start[1]
+    words = [token.string for token in tokens]
+    depth = 0
+    if words[0] in {"for", "else"}:
+        # A counter's annotation has a colon of its own, before `in`.
+        first = words.index("in") if words[0] == "for" and "in" in words else 0
+        for index in range(first, len(words) - 1):
+            if words[index] == ":" and not depth:
+                return [
+                    _Statement(indent, tokens[: index + 1]),
+                    _Statement(indent + 1, tokens[index + 1 :]),
+                ]
+            depth += (words[index] in "([{") - (words[index] in ")]}")
+    return [_Statement(indent, tokens)]
+
+
+def _body(statements: list[_Statement], header: int) -> list[list[tokenize.TokenInfo]]:
+    return [
+        statement.tokens
+        for statement in takewhile(
+            lambda statement: statement.indent > statements[header].indent,
+            statements[header + 1 :],
+        )
+    ]
 
 
 def declared_constants(rule_context: RuleContext) -> dict[str, IntegerConstant]:
@@ -143,18 +173,26 @@ class CounterOperands:
         )
 
 
+def typed_range_loops(rule_context: RuleContext) -> list[CompilerLoop]:
+    """Return the loops that were annotated with the compiler's counter type."""
+    return [
+        loop
+        for loop in compiler_loops(rule_context)
+        if loop.follows_counter(":", loop.evidence.type, "in", "range", "(")
+    ]
+
+
 def counter_operands(rule_context: RuleContext) -> CounterOperands:
-    """Type every operand that a compiler-typed counter is combined with.
+    """Type every operand that a compiler-typed counter, or a conversion of it, is combined with.
 
     Old compilers fold constants to bare numbers before they type a loop, so those
-    operands all have the counter's type. Only a constant's declared type can differ.
+    operands all have that one type. Only a constant's declared type can differ.
     """
     operands = CounterOperands()
-    for loop in compiler_loops(rule_context):
-        if loop.follows_counter(":", loop.evidence.type, "in", "range", "("):
-            for tokens in loop.body:
-                if any(token.string == loop.counter.string for token in tokens):
-                    _type_statement(rule_context, loop, tokens, operands)
+    for loop in typed_range_loops(rule_context):
+        for tokens in loop.body:
+            if any(token.string == loop.counter.string for token in tokens):
+                _type_statement(rule_context, loop, tokens, operands)
     return operands
 
 
@@ -191,13 +229,14 @@ def _type_statement(
             start + ast_offset(python, python_offsets, node.end_lineno, node.end_col_offset),
         )
 
-    counter_type = loop.evidence.type
-    assert counter_type is not None
     constants = declared_constants(rule_context)
     values = {name: constant.value for name, constant in constants.items()}
     for group in _operand_groups(tree):
         leaves = list(_leaves(group))
-        if not any(isinstance(leaf, ast.Name) and leaf.id == loop.counter.string for leaf in leaves):
+        group_type = next(
+            (known for leaf in leaves if (known := _counter_type(leaf, loop)) is not None), None
+        )
+        if group_type is None:
             continue
         operands.operands.extend(span(leaf) for leaf in leaves if isinstance(leaf, ast.expr))
         for part, value in _constant_parts(group, values):
@@ -207,24 +246,40 @@ def _type_statement(
             valid = len(types) == 1 and _is_valid(part, min(types), values)
             if (
                 not types
-                or (valid and types == {counter_type})
-                or not integer_value_fits_type(value, counter_type)
+                or (valid and types == {group_type})
+                or not integer_value_fits_type(value, group_type)
             ):
                 continue
             before = source[part_start:part_end]
-            after = f"convert({before}, {counter_type})" if valid else str(value)
+            after = f"convert({before}, {group_type})" if valid else str(value)
             operands.casts.append(
                 (
                     TextEdit(part_start, part_end, after),
                     Fix(
                         "VY052",
                         first_line + part.lineno - 1,
-                        "gave constant the loop counter's type",
+                        "gave constant the type of its loop counter operand",
                         before,
                         after,
                     ),
                 )
             )
+
+
+def _counter_type(leaf: ast.AST, loop: CompilerLoop) -> str | None:
+    """Return the integer type of the counter or of a conversion of it."""
+    match leaf:
+        case ast.Name(id=loop.counter.string):
+            return loop.evidence.type
+        case ast.Call(func=ast.Name(id="convert"), args=[value, ast.Name(id=target)]) if (
+            is_integer_type(target)
+            and any(
+                isinstance(node, ast.Name) and node.id == loop.counter.string
+                for node in ast.walk(value)
+            )
+        ):
+            return target
+    return None
 
 
 def _operands(node: ast.AST) -> list[ast.expr]:
@@ -233,8 +288,13 @@ def _operands(node: ast.AST) -> list[ast.expr]:
         return [node.left, node.right]
     if isinstance(node, ast.UnaryOp) and not isinstance(node.op, ast.Not):
         return [node.operand]
-    if isinstance(node, ast.Compare) and not isinstance(node.ops[0], (ast.In, ast.NotIn)):
-        return [node.left, *node.comparators]
+    match node:
+        case ast.Compare(ops=[ast.In() | ast.NotIn()], comparators=[ast.List(elts=elements)]):
+            return [node.left, *elements]
+        case ast.Compare(ops=[ast.In() | ast.NotIn()]):
+            return []
+        case ast.Compare():
+            return [node.left, *node.comparators]
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)

@@ -28,6 +28,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
+from .compiler_loops import declared_constants
 from .numeric_shift import constant_shift_replacement, runtime_shift_replacement
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
@@ -556,6 +557,9 @@ def _redundant_integer_convert(
     fixes: list[Fix] = []
     edits: list[TextEdit] = []
     facts = rule_context.facts
+    constant_types = {
+        name: constant.type for name, constant in declared_constants(rule_context).items()
+    }
     mask = rule_context.code_mask
     for match in re.finditer(r"\bconvert\s*\(", source):
         if not span_is_code(mask, match.start(), match.end()):
@@ -568,7 +572,7 @@ def _redundant_integer_convert(
         if args is None or len(args) != 2:
             continue
         expr, target = args[0].strip(), args[1].strip()
-        vars_for_line = facts.vars_at_line(line_number(source, match.start()))
+        vars_for_line = facts.vars_at_line(line_number(source, match.start())) | constant_types
         if (
             is_integer_type(target)
             and _inside_constant_declaration_line(source, match.start())

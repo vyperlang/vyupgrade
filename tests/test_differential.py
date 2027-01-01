@@ -214,6 +214,20 @@ def mixed_builtins() -> int128:
     return 9
 
 @external
+def converted_counter() -> int128:
+    for i in range(-2, 3):
+        if convert(i, uint256) == K - 6:
+            return i
+    return 9
+
+@external
+def one_line_loop() -> int128:
+    xs: int128[5] = [5, 6, 7, 8, 9]
+    total: int128 = 0
+    for i in range(-2, 3): total += i + xs[i + 2]
+    return total
+
+@external
 def signed_sum() -> int128:
     for i in range(-2, 3):
         if i + 1 == N:
@@ -246,6 +260,8 @@ def narrow_overflow() -> uint8:
     for signature, expected in [
         ("folded_builtin()", 3),
         ("mixed_builtins()", 3),
+        ("converted_counter()", "revert"),
+        ("one_line_loop()", 35),
         ("signed_sum()", 1),
         ("negative_constant()", 2**256 - 1),
         ("negative_start_index()", 56789),

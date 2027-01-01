@@ -29,7 +29,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .compiler_loops import counter_operands
+from .compiler_loops import counter_operands, typed_range_loops
 from .numeric_casts import inside_convert_call
 from .numeric_types import (
     integer_value_fits_type,
@@ -471,7 +471,15 @@ def _mixed_signed_unsigned_arithmetic(
     )
     current = apply_edits(source, selected_edits)
     cleanup_edits, cleanup_fixes = _signed_loop_comparison_convert_cleanup(
-        current, parse_source_facts(current), code_mask(current)
+        current,
+        parse_source_facts(current),
+        code_mask(current),
+        {
+            (loop.counter.string, token.start[0])
+            for loop in typed_range_loops(rule_context.with_source(current))
+            for tokens in loop.body
+            for token in tokens
+        },
     )
     current = apply_edits(current, cleanup_edits)
     return_edits, return_fixes = _signed_return_unsigned_unsafe_shift_casts(
@@ -567,7 +575,7 @@ def _max_value_bitwise_casts(
 
 
 def _signed_loop_comparison_convert_cleanup(
-    source: str, facts: SourceFacts, mask: list[bool]
+    source: str, facts: SourceFacts, mask: list[bool], typed_counters: set[tuple[str, int]]
 ) -> tuple[list[TextEdit], list[Fix]]:
     edits: list[TextEdit] = []
     fixes: list[Fix] = []
@@ -590,7 +598,8 @@ def _signed_loop_comparison_convert_cleanup(
         ):
             continue
         line_no = line_number(source, match.start())
-        if name not in facts.loop_vars_at_line(line_no):
+        # No cast of a compiler-typed counter is ours, so the source wrote this one.
+        if name not in facts.loop_vars_at_line(line_no) or (name, line_no) in typed_counters:
             continue
         vars_for_line = facts.vars_at_line(line_no)
         loop_type = vars_for_line.get(name)
@@ -652,7 +661,7 @@ def _narrow_unsigned_comparison_arithmetic_casts(
     for raw_line in source.splitlines(keepends=True):
         line = raw_line.rstrip("\n")
         code_line = line.split("#", 1)[0]
-        match = re.match(r"(?P<prefix>\s*(?:if|elif|assert|return)\s+)(?P<expr>.+?)(?P<suffix>:\s*)?$", code_line)
+        match = re.match(r"(?P<prefix>\s*(?:if|elif|assert|return)\s+)(?P<expr>[^:]+)", code_line)
         if match is None or not any(op in match.group("expr") for op in (">=", "<=", ">", "<", "==", "!=")):
             offset += len(raw_line)
             continue
@@ -663,7 +672,7 @@ def _narrow_unsigned_comparison_arithmetic_casts(
         line_no = line_number(source, offset)
         vars_for_line = facts.vars_at_line(line_no)
         left = comparison.group("left").strip()
-        right = comparison.group("right").strip().removesuffix(":").strip()
+        right = comparison.group("right").strip()
         left_type = normalize_type(infer_expr_type(left, vars_for_line, facts) or "")
         right_type = normalize_type(infer_expr_type(right, vars_for_line, facts) or "")
         if _is_unsigned_integer_type(left_type) and not _is_unsigned_integer_type(right_type):

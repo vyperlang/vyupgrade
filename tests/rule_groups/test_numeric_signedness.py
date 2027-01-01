@@ -1178,6 +1178,15 @@ def f(amounts: uint256[N_COINS], deposit: bool):
             "total = i * convert(as_wei_value(1, 'gwei'), int128)",
         ),
         ("assert i == max(N, 3) - bitwise_and(N, S)", "assert i == 1"),
+        (
+            "assert convert(i, uint256) == S",
+            "assert convert(i, uint256) == convert(S, uint256)",
+        ),
+        ("b: bool = i in [1, N]", "b: bool = i in [1, convert(N, int128)]"),
+        (
+            "if i == 0: total = 1\n        else: total += i * N",
+            "if i == 0: total = 1\n        else: total += i * convert(N, int128)",
+        ),
         ("assert i + 1 == N, unparsed text", "assert i + 1 == N, unparsed text"),
     ],
 )
@@ -1208,6 +1217,54 @@ def f(x: uint256, k: int128) -> int128:
     result = apply_rules(source, config(target_version="0.5.0b3"), compiler_facts=facts).source
 
     assert f"    for i: int128 in range(4):\n        {expected}\n" in result
+
+
+@pytest.mark.parametrize(
+    ("counter_type", "loop", "expected"),
+    [
+        (
+            "int128",
+            "for i in range(4): total += i + xs[i + 2]",
+            "for i: int128 in range(4): total += i + xs[i + 2]",
+        ),
+        (
+            "int128",
+            "for i in range(\n4\n): total += i + xs[i + 2]",
+            "for i: int128 in range(\n4\n): total += i + xs[i + 2]",
+        ),
+        (
+            "uint256",
+            "for i in range(4):\n        assert i + 1 != N * 2",
+            "for i: uint256 in range(4):\n        assert i + 1 != convert(N * 2, uint256)",
+        ),
+        (
+            "uint256",
+            "for i in range(4):\n        if i >= 1: small += 1",
+            "for i: uint256 in range(4):\n        if i >= 1: small += 1",
+        ),
+    ],
+)
+def test_compiler_typed_loop_spellings(
+    config, counter_type: str, loop: str, expected: str
+) -> None:
+    source = f"""# @version 0.3.1
+N: constant (int128) = 2
+
+@external
+def f():
+    total: int128 = 0
+    small: uint8 = 0
+    xs: int128[8] = empty(int128[8])
+    {loop}
+"""
+    facts = CompilerFacts(
+        loop_types=(LoopType("f", "i", counter_type, (4,)),),
+        integer_constants={"N": IntegerConstant("int128", 2)},
+    )
+
+    result = apply_rules(source, config(target_version="0.5.0b3"), compiler_facts=facts).source
+
+    assert result.endswith(f"    {expected}\n")
 
 
 def test_unsafe_sub_array_index_operands_cast_to_unsigned_context(config) -> None:
