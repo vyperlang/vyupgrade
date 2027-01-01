@@ -6,6 +6,8 @@
   compiler older than `0.4.0b6` accepted the source (`VY135`). A
   `block.difficulty` renamed by `VY220` is converted too. `VYD010` no longer
   flags converted uses.
+- Rewrite a `/` or `/=` whose integer operand spans several lines or contains a
+  comment (`VY050`).
 
 ## 0.11.0 - 2026-11-18
 
