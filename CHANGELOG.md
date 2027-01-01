@@ -9,6 +9,9 @@
   never the counter (`VY052`), as in `i + 1 == convert(N, int128)`. A constant
   expression that isn't valid in one declared type becomes its value.
   Conversions of a counter that the source wrote are kept.
+- In a one-line `if`, no longer cast a narrow name when nothing of another type
+  stands beside it (`VY052`), as in `if x >= 1: small += 1`. A constant without a
+  variable beside it becomes its value.
 
 ## 0.11.0 - 2026-11-18
 
