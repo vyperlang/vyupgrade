@@ -215,13 +215,26 @@ def unsigned_abs() -> uint256:
     return total
 
 @external
+def constant_start() -> uint256:
+    total: uint256 = 0
+    for i in range(N / 2, N / 2 + 3):
+        total += i
+    return total
+
+@external
 def negative_step() -> uint256:
     total: uint256 = 0
     for i in range(N - 5 + 7):
         total += i
     return total
 """)
-    for signature in ("signed_length()", "narrow_shift()", "unsigned_abs()", "negative_step()"):
+    for signature in (
+        "signed_length()",
+        "narrow_shift()",
+        "unsigned_abs()",
+        "constant_start()",
+        "negative_step()",
+    ):
         assert [_outcome(d, signature) for d in deployments] == [6] * 2
 
 

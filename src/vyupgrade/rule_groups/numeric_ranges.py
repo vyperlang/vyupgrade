@@ -27,7 +27,12 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .compiler_loops import compiler_loops, declared_constants, is_bound_of_type
+from .compiler_loops import (
+    compiler_loops,
+    declared_constants,
+    is_bound_of_type,
+    typed_range_loops,
+)
 from .numeric_types import (
     is_signed_integer_type as _is_signed_integer_type,
     is_unsigned_integer_type as _is_unsigned_integer_type,
@@ -643,6 +648,12 @@ def _range_bound(
     diagnostics: list[Diagnostic] = []
     edits: list[TextEdit] = []
     mask = rule_context.code_mask
+    constant_ranges = {
+        rule_context.line_offsets[row - 1] + column
+        for loop in typed_range_loops(rule_context)
+        if None not in loop.evidence.bounds
+        for row, column in (loop.header[5].start,)
+    }
     for match in re.finditer(r"\brange\s*\(", source):
         if not span_is_code(mask, match.start(), match.end()):
             continue
@@ -667,7 +678,7 @@ def _range_bound(
                     )
                 )
             continue
-        if len(args) != 2:
+        if len(args) != 2 or match.start() in constant_ranges:
             continue
         if _literal_integer(args[0]) and _literal_integer(args[1]):
             continue
