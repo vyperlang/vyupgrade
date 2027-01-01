@@ -4,9 +4,13 @@ import re
 
 from ..analysis import infer_expr_type, is_integer_type
 from ..models import Diagnostic, Fix
-from ..rule_helpers import replace_identifier_expr as _replace_identifier_expr
+from ..rule_helpers import block_uses
 from ..rule_registry import Rule, RuleContext, crossing
 from ..source import TextEdit, apply_edits, code_mask, line_number, span_is_code
+from ..versions import VyperVersion
+
+
+_BYTES32_PREVRANDAO = VyperVersion("0.4.0b6")
 
 
 def _pre_04_expression_rewrites(
@@ -16,14 +20,11 @@ def _pre_04_expression_rewrites(
     current = source
     fixes: list[Fix] = []
     diagnostics: list[Diagnostic] = []
+    if rule_context.is_enabled("VY135"):
+        current, new_fixes = _convert_prevrandao(rule_context)
+        fixes.extend(new_fixes)
     if rule_context.is_enabled("VY220"):
-        current, new_fixes = _replace_identifier_expr(
-            current,
-            "block.difficulty",
-            "block.prevrandao",
-            "VY220",
-            "renamed block.difficulty to block.prevrandao",
-        )
+        current, new_fixes = _rename_difficulty(current)
         fixes.extend(new_fixes)
     if rule_context.is_enabled("VY230"):
         current, new_fixes = _remove_unary_plus(current)
@@ -34,6 +35,64 @@ def _pre_04_expression_rewrites(
         fixes.extend(new_fixes)
         diagnostics.extend(new_diagnostics)
     return current, fixes, diagnostics
+
+
+def _convert_prevrandao(rule_context: RuleContext) -> tuple[str, list[Fix]]:
+    source = rule_context.source
+    compiler = rule_context.compiler_facts.compiler_version
+    members: list[str] = []
+    if compiler is not None and compiler < _BYTES32_PREVRANDAO:
+        members.append("prevrandao")
+    # block.difficulty is a uint256 in every version, until VY220 renames it.
+    if rule_context.is_enabled("VY220"):
+        members.append("difficulty")
+    fixes: list[Fix] = []
+    edits: list[TextEdit] = []
+    for member in members:
+        # VY051 removes these casts, and the other casts to bytes32 need a uint256.
+        plain_bytes32_casts = {
+            match.start("use")
+            for match in re.finditer(
+                rf"\bconvert\s*\(\s*(?P<use>block\.{member})\s*,\s*bytes32\s*\)", source
+            )
+        }
+        for use in block_uses(source, member):
+            if use.is_cast_to_uint256 or use.start in plain_bytes32_casts:
+                continue
+            before = source[use.start : use.end]
+            # `return(block.prevrandao)` has no space to keep `convert` apart.
+            gap = " " if re.match(r"\w", source[use.start - 1 : use.start]) else ""
+            edits.append(TextEdit(use.start, use.start, f"{gap}convert("))
+            edits.append(TextEdit(use.end, use.end, ", uint256)"))
+            fixes.append(
+                Fix(
+                    "VY135",
+                    line_number(source, use.start),
+                    f"converted block.{member} to uint256, its type before 0.4.0",
+                    before,
+                    f"convert({before}, uint256)",
+                )
+            )
+    return apply_edits(source, edits), fixes
+
+
+def _rename_difficulty(source: str) -> tuple[str, list[Fix]]:
+    fixes: list[Fix] = []
+    edits: list[TextEdit] = []
+    for use in block_uses(source, "difficulty"):
+        edits.append(
+            TextEdit(use.member_start, use.member_start + len("difficulty"), "prevrandao")
+        )
+        fixes.append(
+            Fix(
+                "VY220",
+                line_number(source, use.start),
+                "renamed block.difficulty to block.prevrandao",
+                "block.difficulty",
+                "block.prevrandao",
+            )
+        )
+    return apply_edits(source, edits), fixes
 
 
 def _remove_unary_plus(source: str) -> tuple[str, list[Fix]]:
@@ -121,6 +180,7 @@ RULES = (
         "pre_04_expression_rewrites",
         runner=_pre_04_expression_rewrites,
         changes=(
+            crossing("VY135", (0, 4, 0)),
             crossing("VY220", (0, 3, 7)),
             crossing("VY230", (0, 3, 8)),
             crossing("VY231", (0, 3, 8)),

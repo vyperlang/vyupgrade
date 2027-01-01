@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from .compiler import ImportClosure
+    from .versions import VyperVersion
 
 
 FailureOrigin = Literal[
@@ -418,14 +419,19 @@ class CompilerFacts:
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    compiler_version: VyperVersion | None = None
 
     @classmethod
-    def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
+    def from_artifacts(
+        cls, artifacts: dict[str, object] | None, *, compiler_version: VyperVersion | None = None
+    ) -> CompilerFacts:
         def output(name: str) -> dict[str, Any] | None:
             value = artifacts.get(name) if artifacts else None
             return value if isinstance(value, dict) else None
 
-        return cls(output("ast"), output("annotated_ast"), output("external_calls_v1"))
+        return cls(
+            output("ast"), output("annotated_ast"), output("external_calls_v1"), compiler_version
+        )
 
 
 @dataclass

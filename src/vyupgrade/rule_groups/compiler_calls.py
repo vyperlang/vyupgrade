@@ -56,6 +56,21 @@ class _Tokens:
         return self.lines[row - 1] + column
 
 
+def _without_prevrandao_casts(statement: list[TokenInfo]) -> list[TokenInfo]:
+    """Drop the `convert(` and `, uint256)` that VY135 puts around `block.prevrandao`."""
+    texts = [token.string for token in statement]
+    dropped: set[int] = set()
+    for start in range(len(texts)):
+        if texts[start : start + 2] != ["convert", "("]:
+            continue
+        end = start + 2
+        while end < len(texts) and texts[end] in {"(", "block", ".", "prevrandao", ")"}:
+            end += 1
+        if end > start + 2 and texts[end : end + 3] == [",", "uint256", ")"]:
+            dropped.update((start, start + 1, end, end + 1, end + 2))
+    return [token for index, token in enumerate(statement) if index not in dropped]
+
+
 def _align(
     original: _Tokens,
     current: _Tokens,
@@ -76,16 +91,18 @@ def _align(
             return None
         if any(token.type == NAME and token.string in changed_bindings for token in left):
             return None
-        if len(left) == len(right) and all(
+        old_tokens, new_tokens = _without_prevrandao_casts(left), _without_prevrandao_casts(right)
+        if len(old_tokens) == len(new_tokens) and all(
             a.string == b.string
+            or (a.string, b.string) == ("difficulty", "prevrandao")  # VY220
             or (
                 a.type == b.type == NAME
                 and original.offset(a.start) in original_names
                 and (a.string, b.string) in renames
             )
-            for a, b in zip(left, right, strict=True)
+            for a, b in zip(old_tokens, new_tokens, strict=True)
         ):
-            for a, b in zip(left, right, strict=True):
+            for a, b in zip(old_tokens, new_tokens, strict=True):
                 starts[original.offset(a.start)] = current.offset(b.start)
                 ends[original.offset(a.end)] = current.offset(b.end)
             continue

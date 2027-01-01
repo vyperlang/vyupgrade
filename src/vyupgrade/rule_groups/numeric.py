@@ -43,6 +43,10 @@ def _integer_division(
     diagnostics: list[Diagnostic] = []
     edits: list[TextEdit] = []
     mask = rule_context.code_mask
+    code = "".join(
+        char if is_code or char.isspace() else " "
+        for char, is_code in zip(source, mask, strict=True)
+    )
     for match in re.finditer(r"(?<!/)/(?!/)", source):
         if not span_is_code(mask, match.start(), match.end()):
             continue
@@ -53,8 +57,9 @@ def _integer_division(
         line = source[line_start:line_end]
         if re.match(r"\s*(?:from|import)\b", line):
             continue
-        left = _read_left_operand(source, match.start())
-        right = _read_right_operand(source, match.end())
+        right_start = match.end() + source.startswith("=", match.end())
+        left = " ".join(_read_left_operand(code, match.start()).split())
+        right = " ".join(_read_right_operand(code, right_start).split())
         vars_for_line = facts.vars_at_line(line_number(source, match.start()))
         left_type = infer_expr_type(left, vars_for_line, facts)
         right_type = infer_expr_type(right, vars_for_line, facts)
