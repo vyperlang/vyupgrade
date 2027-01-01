@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import ast
 import math
+import re
 import tokenize
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from fractions import Fraction
 from itertools import takewhile
@@ -322,6 +323,49 @@ def _operand_groups(tree: ast.AST) -> Iterator[ast.AST]:
         inner = [leaf] if leaf is not tree and _operands(leaf) else ast.iter_child_nodes(leaf)
         for node in inner:
             yield from _operand_groups(node)
+
+
+def mixed_type_operands(
+    line: str, infer_type: Callable[[str], str | None]
+) -> list[tuple[int, int]]:
+    """Return the operands beside one of another type; all of a line Python can't parse."""
+    statement = line.lstrip()
+    indent = len(line) - len(statement)
+    try:
+        tree = ast.parse(
+            re.sub(r"^elif\b|\blog\b", lambda word: _PYTHON_WORDS[word[0]], statement)
+        )
+    except SyntaxError:
+        return [(0, len(line))]
+
+    def span(node: ast.expr) -> tuple[int, int]:
+        assert node.end_col_offset is not None
+        return (
+            indent + ast_offset(statement, [0], 1, node.col_offset),
+            indent + ast_offset(statement, [0], 1, node.end_col_offset),
+        )
+
+    def types(operand: ast.AST) -> Iterator[str]:
+        # A power, shift or conditional has the types of what it is made of.
+        nodes = ast.walk(operand) if isinstance(operand, (ast.BinOp, ast.IfExp)) else [operand]
+        for node in nodes:
+            if isinstance(node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)):
+                text = line[slice(*span(node))]
+                yield infer_type(text) or text
+
+    mixed = []
+    for group in _operand_groups(tree):
+        leaves = list(_leaves(group))
+        group_types = {name for leaf in leaves for name in types(leaf)}
+        for part, _value in _constant_parts(group, {}):
+            group_types |= _constant_types(part, {})
+        if len(group_types) > 1:
+            mixed += [
+                span(leaf)
+                for leaf in leaves
+                if isinstance(leaf, (ast.Name, ast.Attribute, ast.BinOp, ast.IfExp))
+            ]
+    return mixed
 
 
 def _constant_parts(node: ast.AST, values: dict[str, int]) -> Iterator[tuple[ast.expr, int]]:

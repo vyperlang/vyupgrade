@@ -262,17 +262,25 @@ def f() -> bool:
     [
         ("assert x + 0 > len(b':')", "assert convert(x, uint256) + 0 > len(b':')"),
         ("assert y == len(':') + x", "assert y == len(':') + convert(x, uint256)"),
-        ("if x + 1 > y: x = 0", "if convert(x, uint256) + 1 > y: x = 0"),
+        ("if ok: return x % 10 > N", "if ok: return convert(x, uint256) % 10 > N"),
+        ("if ok: ok = x % 10 > N", "if ok: ok = convert(x, uint256) % 10 > N"),
+        ("if y >= 1: x += xs[x % N]", "if y >= 1: x += xs[convert(x, uint256) % N]"),
         ("if y >= 1: x += 1", "if y >= 1: x += 1"),
+        ("if y >= 1 and xs[x] == 1: x += 1", "if y >= 1 and xs[x] == 1: x += 1"),
+        ("if y >= 1: log Seen(x + 1)", "if y >= 1: log Seen(value=x + 1)"),
     ],
 )
-def test_narrow_unsigned_comparison_ends_at_the_suite_colon(
+def test_narrow_unsigned_comparison_casts_only_mixed_operands(
     config, statement: str, expected: str
 ) -> None:
     source = f"""# @version 0.3.10
+event Seen:
+    value: uint8
+N: constant(uint256) = 4
 @external
-def f(y: uint256):
+def f(y: uint256, ok: bool) -> bool:
     x: uint8 = 1
+    xs: uint8[9] = empty(uint8[9])
     {statement}
 """
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from functools import partial
 
 from ..analysis import (
     SourceFacts,
@@ -30,7 +31,7 @@ from ..source import (
     split_top_level_args,
     span_is_code,
 )
-from .compiler_loops import counter_operands, typed_range_loops
+from .compiler_loops import counter_operands, mixed_type_operands, typed_range_loops
 from .numeric_casts import inside_convert_call
 from .numeric_types import (
     integer_value_fits_type,
@@ -662,13 +663,6 @@ def _narrow_unsigned_comparison_arithmetic_casts(
     for raw_line in source.splitlines(keepends=True):
         line = raw_line.rstrip("\n")
         code_line = line.split("#", 1)[0]
-        code = "".join(
-            char if is_code else " "
-            for char, is_code in zip(line, mask[offset : offset + len(line)], strict=True)
-        )
-        # A one-line `if` has its body after the colon.
-        if (colon := top_level_colon(code)) is not None:
-            code_line = code_line[: colon + 1]
         match = re.match(r"(?P<prefix>\s*(?:if|elif|assert|return)\s+)(?P<expr>.+?)(?P<suffix>:\s*)?$", code_line)
         if match is None or not any(op in match.group("expr") for op in (">=", "<=", ">", "<", "==", "!=")):
             offset += len(raw_line)
@@ -697,6 +691,18 @@ def _narrow_unsigned_comparison_arithmetic_casts(
         if not re.search(r"[-+*/%]", target_expr):
             offset += len(raw_line)
             continue
+        code = "".join(
+            char if is_code else " "
+            for char, is_code in zip(line, mask[offset : offset + len(line)], strict=True)
+        )
+        # In a one-line `if`, the peer may be the type of another part of the line.
+        castable = (
+            [(0, len(line))]
+            if top_level_colon(code) is None
+            else mixed_type_operands(
+                line, partial(infer_expr_type, vars_for_line=vars_for_line, facts=facts)
+            )
+        )
         for name, type_name in sorted(vars_for_line.items(), key=lambda item: len(item[0]), reverse=True):
             if not _is_narrow_unsigned_integer_type(type_name):
                 continue
@@ -704,6 +710,10 @@ def _narrow_unsigned_comparison_arithmetic_casts(
                 start = target_start + name_match.start()
                 end = target_start + name_match.end()
                 if inside_convert_call(source, start) or not span_is_code(mask, start, end):
+                    continue
+                if not any(
+                    offset + left <= start and end <= offset + right for left, right in castable
+                ):
                     continue
                 replacement = f"convert({name}, {target_type})"
                 edits.append(TextEdit(start, end, replacement))
