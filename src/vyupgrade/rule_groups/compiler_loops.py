@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import ast
+import math
 import tokenize
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from fractions import Fraction
 
-from ..analysis import infer_expr_type, is_integer_type
 from ..constant_evaluation import eval_integer_binary, eval_integer_constant_expr
 from ..models import Fix, IntegerConstant, LoopType
 from ..rule_registry import RuleContext
@@ -30,12 +31,45 @@ _SAME_TYPE_BUILTINS = frozenset(
         "bitwise_xor",
         "max",
         "min",
+        "pow_mod256",
+        "uint256_addmod",
+        "uint256_mulmod",
         "unsafe_add",
         "unsafe_div",
         "unsafe_mul",
         "unsafe_sub",
     }
 )
+# Old compilers fold these to bare numbers; in the target they have a type of their own.
+_FOLDED_BUILTIN_TYPES = {
+    "abs": "int256",
+    "as_wei_value": "uint256",
+    "bitwise_and": "uint256",
+    "bitwise_not": "uint256",
+    "bitwise_or": "uint256",
+    "bitwise_xor": "uint256",
+    "ceil": "int256",
+    "floor": "int256",
+    "len": "uint256",
+    "pow_mod256": "uint256",
+    "shift": "uint256",
+    "uint256_addmod": "uint256",
+    "uint256_mulmod": "uint256",
+}
+_WEI_UNITS = {
+    unit: 10**power
+    for power, units in {
+        0: "wei",
+        3: "babbage femtoether kwei",
+        6: "lovelace mwei picoether",
+        9: "gwei nanoether shannon",
+        12: "microether szabo",
+        15: "finney milliether",
+        18: "ether",
+        21: "grand kether",
+    }.items()
+    for unit in units.split()
+}
 
 
 @dataclass(frozen=True)
@@ -166,21 +200,19 @@ def _type_statement(
         if not any(isinstance(leaf, ast.Name) and leaf.id == loop.counter.string for leaf in leaves):
             continue
         operands.operands.extend(span(leaf) for leaf in leaves if isinstance(leaf, ast.expr))
-        for part, types in _constant_parts(group, constants):
+        for part, value in _constant_parts(group, values):
             part_start, part_end = span(part)
             operands.frozen.append((part_start, part_end))
-            before = source[part_start:part_end]
-            value = _folded_value(part, values)
-            # A step outside the declared type fails in the target, though the old
-            # compiler folded it.
-            if len(types) == 1 and _steps_fit(part, min(types), values):
-                if types == {counter_type}:
-                    continue
-                after = f"convert({before}, {counter_type})"
-            elif types and value is not None:
-                after = str(value)
-            else:
+            types = _constant_types(part, constants)
+            valid = len(types) == 1 and _is_valid(part, min(types), values)
+            if (
+                not types
+                or (valid and types == {counter_type})
+                or not integer_value_fits_type(value, counter_type)
+            ):
                 continue
+            before = source[part_start:part_end]
+            after = f"convert({before}, {counter_type})" if valid else str(value)
             operands.casts.append(
                 (
                     TextEdit(part_start, part_end, after),
@@ -232,72 +264,110 @@ def _operand_groups(tree: ast.AST) -> Iterator[ast.AST]:
             yield from _operand_groups(node)
 
 
-def _constant_parts(
-    node: ast.AST, constants: dict[str, IntegerConstant]
-) -> Iterator[tuple[ast.expr, set[str]]]:
-    types = _constant_types(node, constants)
-    if types is not None and isinstance(node, ast.expr):
-        yield node, types
+def _constant_parts(node: ast.AST, values: dict[str, int]) -> Iterator[tuple[ast.expr, int]]:
+    """Yield the largest operands the old compiler folded, with their values."""
+    if isinstance(node, ast.expr) and (value := _folded_value(node, values)) is not None:
+        yield node, value
         return
     for operand in _operands(node):
-        yield from _constant_parts(operand, constants)
+        yield from _constant_parts(operand, values)
 
 
-def _constant_types(node: ast.AST, constants: dict[str, IntegerConstant]) -> set[str] | None:
-    """Return the types declared inside a constant expression, or None if it isn't one."""
-    if isinstance(node, ast.Constant):
-        return set() if type(node.value) is int else None
-    if isinstance(node, ast.Name):
-        return {constants[node.id].type} if node.id in constants else None
-    if isinstance(node, ast.Compare):
-        return None
-    operands = _operands(node)
-    if isinstance(node, ast.BinOp) and not operands:
-        operands = [node.left, node.right]
-    if operands:
-        types = [_constant_types(operand, constants) for operand in operands]
-        if any(found is None for found in types):
-            return None
-        # A shift has its left operand's type.
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.LShift, ast.RShift)):
-            return types[0]
-        return set().union(*types)
-    if isinstance(node, ast.Call) and all(
-        isinstance(argument, ast.Constant)
-        or (isinstance(argument, ast.Name) and is_integer_type(argument.id))
-        or _constant_types(argument, constants) is not None
-        for argument in node.args
-    ):
-        if isinstance(node.func, ast.Name) and node.func.id == "shift":
-            types = _constant_types(node.args[0], constants)
-            return None if types is None else types | {"uint256"}
-        call_type = infer_expr_type(ast.unparse(node), {})
-        return {call_type} if call_type is not None and is_integer_type(call_type) else None
-    return None
+def _steps(node: ast.expr) -> Iterator[ast.expr]:
+    yield node
+    for operand in _folded_operands(node):
+        yield from _steps(operand)
+
+
+def _folded_operands(node: ast.expr) -> list[ast.expr]:
+    match node:
+        case ast.BinOp(left=left, right=right):
+            return [left, right]
+        case ast.UnaryOp(operand=operand):
+            return [operand]
+        case ast.Call(func=ast.Name(id="as_wei_value"), args=[amount, _]):
+            return [amount] if _decimal(amount) is None else []
+        case ast.Call(func=ast.Name(id=name), args=arguments) if name not in {
+            "ceil",
+            "floor",
+            "len",
+            "max_value",
+            "min_value",
+        }:
+            return arguments
+    return []
+
+
+def _constant_types(part: ast.expr, constants: dict[str, IntegerConstant]) -> set[str]:
+    types = set()
+    for step in _steps(part):
+        match step:
+            case ast.Name(id=name):
+                types.add(constants[name].type)
+            case ast.Call(func=ast.Name(id="max_value" | "min_value"), args=[ast.Name(id=name)]):
+                types.add(name)
+            case ast.Call(func=ast.Name(id=name)) if name in _FOLDED_BUILTIN_TYPES:
+                types.add(_FOLDED_BUILTIN_TYPES[name])
+    return types
+
+
+def _is_valid(part: ast.expr, type_name: str, values: dict[str, int]) -> bool:
+    """Return whether the target can evaluate every step of a constant part in one type."""
+    for step in _steps(part):
+        value = _folded_value(step, values)
+        if value is None or not integer_value_fits_type(value, type_name):
+            return False
+        # Unsigned types have no negation, even of zero.
+        if isinstance(step, ast.UnaryOp) and is_unsigned_integer_type(type_name):
+            return False
+    return True
 
 
 def _folded_value(node: ast.expr, values: dict[str, int]) -> int | None:
-    operands: list[ast.expr] = []
-    if isinstance(node, ast.BinOp):
-        operands = [node.left, node.right]
-    elif isinstance(node, ast.UnaryOp):
-        operands = [node.operand]
-    elif isinstance(node, ast.Call):
-        operands = node.args
+    operands = _folded_operands(node)
     known = [
         value for operand in operands if (value := _folded_value(operand, values)) is not None
     ]
-    if not operands or len(known) < len(operands):
-        return eval_integer_constant_expr(ast.unparse(node), values)
-    if isinstance(node, ast.BinOp):
-        return eval_integer_binary(type(node.op).__name__, *known)
-    if isinstance(node, ast.UnaryOp):
-        return -known[0] if isinstance(node.op, ast.USub) else None
-    match ast.unparse(node.func), known:
+    if len(known) < len(operands):
+        return None
+    match node:
+        case ast.BinOp(op=operator):
+            # `/` between integers, where its operands' types aren't known yet.
+            name = "FloorDiv" if isinstance(operator, ast.Div) else type(operator).__name__
+            return eval_integer_binary(name, *known)
+        case ast.UnaryOp(op=ast.USub()):
+            return -known[0]
+        case ast.Call(func=ast.Name(id="len"), args=[ast.Constant(value=bytes() | str() as text)]):
+            return len(text)
+        case ast.Call(func=ast.Name(id="ceil" | "floor" as name), args=[number]):
+            decimal = _decimal(number)
+            return None if decimal is None else getattr(math, name)(decimal)
+        case ast.Call(
+            func=ast.Name(id="as_wei_value"), args=[amount, ast.Constant(value=str() as unit)]
+        ) if unit in _WEI_UNITS:
+            return int((known[0] if known else _decimal(amount)) * _WEI_UNITS[unit])
+        case ast.Call(func=ast.Name(id=name)) if operands:
+            return _folded_call(name, known)
+    return eval_integer_constant_expr(ast.unparse(node), values)
+
+
+def _decimal(node: ast.expr) -> Fraction | None:
+    """Read a decimal literal. With Vyper's ten places, a float this small has every digit."""
+    try:
+        number = ast.literal_eval(node)
+    except ValueError:
+        return None
+    return Fraction(repr(number)) if isinstance(number, float) and abs(number) < 10**5 else None
+
+
+def _folded_call(name: str, arguments: list[int]) -> int | None:
+    match name, arguments:
+        case "abs", [value]:
+            return abs(value)
         case "max", _:
-            return max(known)
+            return max(arguments)
         case "min", _:
-            return min(known)
+            return min(arguments)
         case "bitwise_and", [left, right]:
             return left & right
         case "bitwise_or", [left, right]:
@@ -306,16 +376,12 @@ def _folded_value(node: ast.expr, values: dict[str, int]) -> int | None:
             return left ^ right
         case "bitwise_not", [value]:
             return 2**256 - 1 - value
+        case "pow_mod256", [base, exponent] if exponent >= 0:
+            return pow(base, exponent, 2**256)
         case "shift", [value, bits] if value >= 0 and abs(bits) <= 256:
             return (value << bits) % 2**256 if bits >= 0 else value >> -bits
+        case "uint256_addmod", [left, right, modulus] if modulus:
+            return (left + right) % modulus
+        case "uint256_mulmod", [left, right, modulus] if modulus:
+            return (left * right) % modulus
     return None
-
-
-def _steps_fit(part: ast.expr, type_name: str, values: dict[str, int]) -> bool:
-    steps = [step for step in ast.walk(part) if isinstance(step, ast.expr)]
-    # Unsigned types have no negation, even of zero.
-    if is_unsigned_integer_type(type_name) and any(isinstance(s, ast.UnaryOp) for s in steps):
-        return False
-    # An unknown step, such as `len(b"abc")`, has the type the target gives it.
-    folded = (_folded_value(step, values) for step in steps)
-    return all(value is None or integer_value_fits_type(value, type_name) for value in folded)

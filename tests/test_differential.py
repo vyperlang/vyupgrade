@@ -193,6 +193,7 @@ def test_loop_operands_keep_the_counter_type(tmp_path):
     deployments = _migration_pair(tmp_path, """# @version 0.3.1
 N: constant(uint256) = 2
 M: constant(uint256) = 4
+K: constant(int128) = 7
 
 @external
 def M() -> uint256:
@@ -202,6 +203,13 @@ def M() -> uint256:
 def folded_builtin() -> int128:
     for i in range(M):
         if i == max(N, 3):
+            return i
+    return 9
+
+@external
+def mixed_builtins() -> int128:
+    for i in range(M):
+        if i == bitwise_and(N, K) / 2 + len(b"ab"):
             return i
     return 9
 
@@ -237,6 +245,7 @@ def narrow_overflow() -> uint8:
 """)
     for signature, expected in [
         ("folded_builtin()", 3),
+        ("mixed_builtins()", 3),
         ("signed_sum()", 1),
         ("negative_constant()", 2**256 - 1),
         ("negative_start_index()", 56789),
