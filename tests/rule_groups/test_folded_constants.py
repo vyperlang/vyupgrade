@@ -76,6 +76,7 @@ def test_constants_take_the_type_beside_them(config, version, line, expected) ->
         ("0.3.10", "t: int256 = 1 if unsafe_add(SMALL + 0, len(uint2str(1))) > 0 else 0", "convert(SMALL, int256)"),
         # Before 0.3.4, numbers alone had 256 bits.
         ("0.3.3", "t: int256 = 1 if unsafe_add(SMALL + 0, 50) > 0 else 0", "convert(SMALL, int256)"),
+        ("0.3.3", "q: uint8 = unsafe_mul(SIGNED + 0, 7) + LIST[0]", "convert(SIGNED, uint256)"),
     ],
 )
 def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line, unchanged) -> None:

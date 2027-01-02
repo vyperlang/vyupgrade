@@ -458,6 +458,13 @@ def _casts(
     if len(group_types) > 1 or untyped:
         return None
     target = next(iter(group_types), None)
+    # The same goes for an operation on numbers alone inside a narrower one.
+    if (
+        not constants.keeps_types
+        and target not in {None, "int256", "uint256"}
+        and any(_computes_numbers_alone(node, constants) for node in ast.walk(group.root))
+    ):
+        return None
     if (
         numbers
         and group_types
@@ -491,6 +498,15 @@ def _casts(
             cast.replacement,
         )
     return result
+
+
+def _computes_numbers_alone(node: ast.AST, constants: Constants) -> bool:
+    """Return whether the source compiled an operation that has no operand but numbers."""
+    match node:
+        case ast.BinOp() | ast.Call(func=ast.Name(id="unsafe_add" | "unsafe_sub" | "unsafe_mul")):
+            group = next(_groups(node, constants))
+            return group.varies and all(map(constants.may_be_folded, group.operands))
+    return False
 
 
 def _groups(expression: ast.expr, constants: Constants) -> Iterator[OperandGroup]:
