@@ -90,8 +90,6 @@ class DeclaredConstant:
     value: int | None
     # Whether the source compiler gave its number the declared type.
     keeps_type: bool
-    # Whether the target may compute another number from the declaration.
-    may_change: bool
 
 
 @dataclass(frozen=True)
@@ -137,6 +135,8 @@ class Constants:
     names: frozenset[str]
     version: VyperVersion | None
     values: dict[str, int] = field(default_factory=dict)
+    # Those, lists included, whose declaration the target may compute as another number.
+    changing: set[str] = field(default_factory=set)
 
     @property
     def keeps_types(self) -> bool:
@@ -175,12 +175,11 @@ class Constants:
                 value = constants.value(node)
             if value is not None and not integer_value_fits_type(value, type_name):
                 value = None
-            may_change = constants.may_change(node) or (
+            if constants.may_change(node) or (
                 _inverts(node) and constants.may_change_as_index(node)
-            )
-            declared[name] = DeclaredConstant(
-                type_name, value, value is not None and keeps(node), may_change
-            )
+            ):
+                constants.changing.add(name.partition("[")[0])
+            declared[name] = DeclaredConstant(type_name, value, value is not None and keeps(node))
             if value is not None:
                 constants.values[name] = value
 
@@ -211,9 +210,7 @@ class Constants:
         return any(
             self.may_change_as_index(node.slice)
             if isinstance(node, ast.Subscript)
-            else isinstance(node, ast.Name)
-            and node.id in self.declared
-            and self.declared[node.id].may_change
+            else isinstance(node, ast.Name) and node.id.partition("[")[0] in self.changing
             for node in ast.walk(expression)
         )
 
@@ -327,7 +324,7 @@ class _WithElements(ast.NodeTransformer):
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
         self.generic_visit(node)
-        if isinstance(node.value, ast.Name) and not self.constants.may_change_as_index(node.slice):
+        if isinstance(node.value, ast.Name) and not self.constants.may_change(node):
             name = f"{node.value.id}[{self.constants.value(node.slice)}]"
             values = self.constants.values
             if name in values or any(key.startswith(name + "[") for key in values):

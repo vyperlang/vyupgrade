@@ -668,7 +668,7 @@ def _expression_has_signed_integer(expr: str, vars_for_line: dict[str, str]) -> 
 def _expression_has_narrow_unsigned_integer(expr: str, vars_for_line: dict[str, str]) -> bool:
     for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", expr):
         type_name = normalize_type(vars_for_line.get(token) or "")
-        match = re.fullmatch(r"uint(\d+)", type_name)
+        match = re.fullmatch(r"uint(\d{1,3})", type_name)
         if match is not None and int(match.group(1)) < 256:
             return True
     return False

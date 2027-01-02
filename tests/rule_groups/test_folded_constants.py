@@ -11,7 +11,9 @@ THREE: constant(int256) = 3
 SEVEN: constant(int256) = 7
 UNKNOWN: constant(uint256) = as_wei_value(7, "wei")
 LIST: constant(uint8[2]) = [100, 2]
-INVERTED: constant(uint256) = max(~0, 1)
+INVERTED: constant(uint256) = ~5 % 3
+WIDE_LIST: constant(uint256[2]) = [10, 20]
+INVERTED_LIST: constant(uint256[2]) = [~5 % 3, 2]
 """
 
 
@@ -93,6 +95,8 @@ def test_constants_take_the_type_beside_them(config, version, line, expected) ->
         ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + LIST[max(~0, 1)]", "convert(THREE, uint256)"),
         ("0.3.10", "self.x *= (TWO - max(THREE, 3)) + LIST[TWO - 3 + 2]", "convert(THREE, uint256)"),
         ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + INVERTED", "convert(THREE, uint256)"),
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + WIDE_LIST[INVERTED % 3]", "convert(THREE, uint256)"),
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + 3 + INVERTED_LIST[u] % 3", "convert(THREE, uint256)"),
     ],
 )
 def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line, unchanged) -> None:
