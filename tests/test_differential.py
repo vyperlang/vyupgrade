@@ -114,6 +114,63 @@ def step(x: int128) -> int128:
     assert _call(original, "counter()") == 3
 
 
+def test_constant_operands_keep_the_values_the_source_compiler_folded(tmp_path):
+    deployments = _migration_pair(tmp_path, """# @version 0.3.10
+Q: constant(int256) = 7
+W: constant(int256) = 2
+N: constant(int256) = 3
+B: constant(uint8) = 100
+WIDE: constant(uint256) = 6
+UNKNOWN: constant(uint256) = as_wei_value(7, "wei")
+
+@external
+def below_zero(total: uint256) -> uint256:
+    x: uint256 = total
+    x *= (W - max(N, 3)) + max(Q, W)
+    return x
+
+@external
+def narrow_product(n: uint8) -> bool:
+    return 1 <= (n * (WIDE + 1))
+
+@external
+def narrow_product_of_unknown(n: uint8) -> bool:
+    return 1 <= (n * UNKNOWN)
+
+@external
+def condition(x: int256, n: uint8) -> int256:
+    return convert((B + 0 if x > 0 and n == B else 3) + 100, int256)
+
+@external
+def wrapped_if_positive(x: int256) -> int256:
+    return convert(unsafe_add(B + 0, 50), int256) + x
+""")
+    for signature, arguments, expected in [
+        ("below_zero(uint256)", (5,), 30),
+        ("below_zero(uint256)", (2**255,), "revert"),
+        ("narrow_product(uint8)", (36,), 1),
+        ("narrow_product(uint8)", (37,), "revert"),
+        ("narrow_product_of_unknown(uint8)", (36,), 1),
+        ("narrow_product_of_unknown(uint8)", (37,), "revert"),
+        ("condition(int256,uint8)", (1, 7), 103),
+        ("condition(int256,uint8)", (1, 100), "revert"),
+        ("wrapped_if_positive(int256)", (6,), 2**256 - 100),
+    ]:
+        assert [_outcome(d, signature, *arguments) for d in deployments] == [expected] * 2
+
+
+def test_constant_operands_follow_the_compiler_that_a_range_resolves_to(tmp_path):
+    # 0.3.7 folds LOWEST to a bare 0, 0.3.10 keeps its type.
+    deployments = _migration_pair(tmp_path, """# @version ^0.3.7
+LOWEST: constant(uint16) = min_value(uint16)
+
+@external
+def f(x: int256) -> int256:
+    return convert((unsafe_add(LOWEST, 100) if x > 0 else 0) + 100, int256)
+""")
+    assert [_call(deployment, "f(int256)", 1) for deployment in deployments] == [200, 200]
+
+
 def _legacy_shift(x: int, n: int) -> int:
     """Reference model of legacy shift(): ``if slt(n, 0) then gshr(0 - n, x) else shl(n, x)``."""
     word = n % 2**256

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from ..analysis import unwrap_type
+from ..analysis import normalize_type, unwrap_type
 
 
 def is_unsigned_integer_type(type_name: str | None) -> bool:
@@ -33,3 +33,15 @@ def same_integer_signedness(left: str | None, right: str | None) -> bool:
     return (is_signed_integer_type(left) and is_signed_integer_type(right)) or (
         is_unsigned_integer_type(left) and is_unsigned_integer_type(right)
     )
+
+
+def integer_value_fits_type(value: int, type_name: str) -> bool:
+    match = re.fullmatch(r"(u?)int(\d{1,3})", normalize_type(type_name))
+    if match is None:
+        return False
+    bits = int(match.group(2))
+    if not 8 <= bits <= 256 or bits % 8:
+        return False
+    if match.group(1):
+        return 0 <= value < 2**bits
+    return -(2 ** (bits - 1)) <= value < 2 ** (bits - 1)

@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from .versions import VyperVersion, parse_version
+
 if TYPE_CHECKING:
     from .compiler import ImportClosure
 
@@ -418,14 +420,22 @@ class CompilerFacts:
     ast: dict[str, Any] | None = None
     annotated_ast: dict[str, Any] | None = None
     external_calls: dict[str, Any] | None = None
+    version: VyperVersion | None = None
 
     @classmethod
-    def from_artifacts(cls, artifacts: dict[str, object] | None) -> CompilerFacts:
+    def from_artifacts(
+        cls, artifacts: dict[str, object] | None, compiler: str | None
+    ) -> CompilerFacts:
         def output(name: str) -> dict[str, Any] | None:
             value = artifacts.get(name) if artifacts else None
             return value if isinstance(value, dict) else None
 
-        return cls(output("ast"), output("annotated_ast"), output("external_calls_v1"))
+        return cls(
+            output("ast"),
+            output("annotated_ast"),
+            output("external_calls_v1"),
+            parse_version(compiler),
+        )
 
 
 @dataclass
