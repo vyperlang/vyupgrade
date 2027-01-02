@@ -10,9 +10,13 @@ from packaging.version import InvalidVersion, Version
 from .source import code_mask, line_starts_in_code, lone_cr_as_lf
 
 
+# Vyper strips comments with str.strip(), so any Unicode space may surround a version.
+# Its directive words still need a plain space: "pragma\u00a0version" is an ordinary comment.
+_SPACE = r"[^\S\r\n]"
 PRAGMA_RE = re.compile(
-    r"^(?P<indent>[ \t]*)#[ \t]*(?:@version|pragma[ \t]+version)[ \t]+"
-    r"(?P<spec>[^\r\n]*?)[ \t]*(?P<eol>\r?\n|$)",
+    rf"^(?P<indent>[ \t]*)#{_SPACE}*"
+    rf"(?:@version{_SPACE}+|pragma[ \t]{_SPACE}*version[ \t]{_SPACE}*)"
+    rf"(?P<spec>[^\r\n]*?){_SPACE}*(?P<eol>\r?\n|$)",
     re.MULTILINE,
 )
 VERSION_RE = re.compile(r"0\.(?:1|2|3|4|5)\.\d+(?:(?:a|b|rc)\d+)?")
