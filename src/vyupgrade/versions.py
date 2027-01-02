@@ -11,11 +11,11 @@ from .source import code_mask, line_starts_in_code, lone_cr_as_lf
 
 
 # Vyper strips comments with str.strip(), so any Unicode space may surround a version.
-# Its directive words still need a plain space: "pragma\u00a0version" is an ordinary comment.
+# It needs a plain space after "pragma" and "version"; the last branch also allows tabs there.
 _SPACE = r"[^\S\r\n]"
 PRAGMA_RE = re.compile(
-    rf"^(?P<indent>[ \t]*)#{_SPACE}*"
-    rf"(?:@version{_SPACE}+|pragma[ \t]{_SPACE}*version[ \t]{_SPACE}*)"
+    rf"^(?P<indent>[ \t]*)#(?:{_SPACE}*(?:@version{_SPACE}+|pragma {_SPACE}*version {_SPACE}*)"
+    r"|[ \t]*pragma[ \t]+version[ \t]+)"
     rf"(?P<spec>[^\r\n]*?){_SPACE}*(?P<eol>\r?\n|$)",
     re.MULTILINE,
 )
