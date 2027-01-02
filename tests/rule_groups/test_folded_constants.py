@@ -11,6 +11,7 @@ THREE: constant(int256) = 3
 SEVEN: constant(int256) = 7
 UNKNOWN: constant(uint256) = as_wei_value(7, "wei")
 LIST: constant(uint8[2]) = [100, 2]
+INVERTED: constant(uint256) = max(~0, 1)
 """
 
 
@@ -57,6 +58,8 @@ def f(n: uint8, i: int256, u: uint256) -> int256:
             "assert 1 <= (n + len(b'ab') * (WIDE + 0))",
             "assert 1 <= (n + convert(len(b'ab') * (WIDE + 0), uint8))",
         ),
+        # A cast for an index doesn't undo the number that holds its element.
+        ("0.3.10", "assert (127 * LIST[TWO - 1]) >= SMALL", "assert (254) >= 100"),
         # Numbers that need no cast don't keep the product from being corrected.
         (
             "0.3.1",
@@ -86,6 +89,10 @@ def test_constants_take_the_type_beside_them(config, version, line, expected) ->
         # Before 0.3.4, numbers alone had 256 bits.
         ("0.3.3", "t: int256 = 1 if unsafe_add(SMALL + 0, 50) > 0 else 0", "convert(SMALL, int256)"),
         ("0.3.3", "q: uint8 = unsafe_mul(SIGNED + 0, 7) + LIST[0]", "convert(SIGNED, uint256)"),
+        # The target would read another element, or fail below zero.
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + LIST[max(~0, 1)]", "convert(THREE, uint256)"),
+        ("0.3.10", "self.x *= (TWO - max(THREE, 3)) + LIST[TWO - 3 + 2]", "convert(THREE, uint256)"),
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + INVERTED", "convert(THREE, uint256)"),
     ],
 )
 def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line, unchanged) -> None:
@@ -93,7 +100,14 @@ def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line
 
 
 @pytest.mark.parametrize(
-    "declaration", ["A: constant(uint8) = convert()", f"A: constant(uint{2**64}) = 1"]
+    "declaration",
+    [
+        "A: constant(uint8) = convert()",
+        f"A: constant(uint{2**64}) = 1",
+        f"A: constant(uint{'9' * 4301}) = 1",
+        f"A: constant(uint8) = max_value(uint{'9' * 4301})",
+        f"A: constant(uint8[0x{'f' * 4000}]) = [1]",
+    ],
 )
 def test_invalid_constants_are_left_to_the_compiler(config, declaration) -> None:
     source = f"# @version 0.3.10\n{declaration}\n"

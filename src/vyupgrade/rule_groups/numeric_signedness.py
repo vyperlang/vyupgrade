@@ -416,12 +416,10 @@ def _mixed_signed_unsigned_arithmetic(
     )
     edits.extend(narrow_comparison_edits)
     fixes.extend(narrow_comparison_fixes)
+    earlier_edits = set(edits)
     edits, fixes = correct_folded_operands(rule_context, constant_values, edits, fixes)
-    subscript_convert_edits, subscript_convert_fixes = _unsigned_subscript_signed_convert_casts(
-        source, facts, mask
-    )
-    edits.extend(subscript_convert_edits)
-    fixes.extend(subscript_convert_fixes)
+    corrected_edits = set(edits) - earlier_edits
+    index_edits, index_fixes = _unsigned_subscript_signed_convert_casts(source, facts, mask)
     for bracket in re.finditer(r"\[", source):
         if not span_is_code(mask, bracket.start(), bracket.end()):
             continue
@@ -452,8 +450,8 @@ def _mixed_signed_unsigned_arithmetic(
                 ):
                     continue
                 replacement = f"convert({name}, uint256)"
-                edits.append(TextEdit(start, end, replacement))
-                fixes.append(
+                index_edits.append(TextEdit(start, end, replacement))
+                index_fixes.append(
                     Fix(
                         "VY052",
                         line_no,
@@ -462,6 +460,14 @@ def _mixed_signed_unsigned_arithmetic(
                         replacement,
                     )
                 )
+    for edit, fix in zip(index_edits, index_fixes, strict=True):
+        # The innermost edit wins, but the index of a corrected operand is settled.
+        if not any(
+            corrected.start <= edit.start and edit.end <= corrected.end
+            for corrected in corrected_edits
+        ):
+            edits.append(edit)
+            fixes.append(fix)
     selected_edits, selected_fixes = _innermost_non_overlapping(edits, fixes)
     current = apply_edits(source, selected_edits)
     cleanup_edits, cleanup_fixes = _signed_loop_comparison_convert_cleanup(
@@ -1088,7 +1094,7 @@ def _signed_division_unsigned_constant_literal(
 
 
 def _is_narrow_unsigned_integer_type(type_name: str | None) -> bool:
-    match = re.fullmatch(r"uint(\d+)", normalize_type(type_name or ""))
+    match = re.fullmatch(r"uint(\d{1,3})", normalize_type(type_name or ""))
     return match is not None and int(match.group(1)) < 256
 
 

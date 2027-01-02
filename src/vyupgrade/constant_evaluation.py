@@ -49,9 +49,7 @@ def _bounded(value: int | None) -> int | None:
     return value if type(value) is int and value.bit_length() <= _MAX_BITS else None
 
 
-def folded_value(
-    node: ast.AST, values: dict[str, int], *, signed_invert: bool = False
-) -> int | None:
+def folded_value(node: ast.AST, values: dict[str, int], *, signed_invert: bool) -> int | None:
     """Evaluate what source compilers below 0.4.0 fold, built-ins and bit operators included.
 
     Before 0.3.8, they folded `~7` to -8.
@@ -82,7 +80,7 @@ def _eval_integer_ast(
         and not node.keywords
         and isinstance(node.args[0], ast.Name)
     ):
-        match = re.fullmatch(r"(u?)int(\d+)", node.args[0].id)
+        match = re.fullmatch(r"(u?)int(\d{1,3})", node.args[0].id)
         if match is None:
             return None
         bits = int(match.group(2))

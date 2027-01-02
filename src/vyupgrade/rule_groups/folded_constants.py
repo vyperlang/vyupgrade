@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+import tokenize
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -71,6 +72,8 @@ _FOLDED_BUILTINS = frozenset(
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod, ast.Pow)
 # Deeper than source compilers accept, with no risk to Python's recursion limit.
 _MAX_DEPTH = 200
+# Longer than any number in a valid contract, and short enough for Python to print.
+_MAX_DIGITS = 1000
 # Vyper's words that Python can't parse, and ones of the same length that it can.
 _PYTHON_WORDS = {
     "log": "not",
@@ -87,6 +90,8 @@ class DeclaredConstant:
     value: int | None
     # Whether the source compiler gave its number the declared type.
     keeps_type: bool
+    # Whether the target may compute another number from the declaration.
+    may_change: bool
 
 
 @dataclass(frozen=True)
@@ -131,6 +136,7 @@ class Constants:
     # Every constant of the module, of any type.
     names: frozenset[str]
     version: VyperVersion | None
+    values: dict[str, int] = field(default_factory=dict)
 
     @property
     def keeps_types(self) -> bool:
@@ -139,10 +145,6 @@ class Constants:
     @property
     def limits_keep_type(self) -> bool:
         return self.version is not None and self.version >= VyperVersion("0.3.8")
-
-    @cached_property
-    def values(self) -> dict[str, int]:
-        return _known_values(self.declared)
 
     @classmethod
     def of(
@@ -167,13 +169,20 @@ class Constants:
                 for index, element in enumerate(node.elts):
                     add(f"{name}[{index}]", type_name, element)
                 return
-            known = _known_values(declared)
+            node = _WithElements(constants).visit(node)
             value = values.get(name)
             if value is None:
-                value = constants.fold(_WithElements(known).visit(node), known)
+                value = constants.value(node)
             if value is not None and not integer_value_fits_type(value, type_name):
                 value = None
-            declared[name] = DeclaredConstant(type_name, value, value is not None and keeps(node))
+            may_change = constants.may_change(node) or (
+                _inverts(node) and constants.may_change_as_index(node)
+            )
+            declared[name] = DeclaredConstant(
+                type_name, value, value is not None and keeps(node), may_change
+            )
+            if value is not None:
+                constants.values[name] = value
 
         for statement in _statements(rule_context, top_level=True):
             match statement.tree:
@@ -194,11 +203,30 @@ class Constants:
                         add(name, match[1], value)
         return constants
 
-    def fold(self, node: ast.expr, values: dict[str, int]) -> int | None:
-        return folded_value(node, values, signed_invert=not self.limits_keep_type)
-
     def value(self, node: ast.expr) -> int | None:
-        return self.fold(node, self.values)
+        return folded_value(node, self.values, signed_invert=not self.limits_keep_type)
+
+    def may_change(self, expression: ast.expr) -> bool:
+        """Return whether the target may read an index or a constant in it as another number."""
+        return any(
+            self.may_change_as_index(node.slice)
+            if isinstance(node, ast.Subscript)
+            else isinstance(node, ast.Name)
+            and node.id in self.declared
+            and self.declared[node.id].may_change
+            for node in ast.walk(expression)
+        )
+
+    def may_change_as_index(self, node: ast.AST) -> bool:
+        """Return whether a folded part has a step that its types or `uint256` can't hold."""
+        if isinstance(node, ast.Name) or not isinstance(node, ast.expr):
+            return False
+        if not self.may_be_folded(node):
+            return any(map(self.may_change_as_index, ast.iter_child_nodes(node)))
+        types = {name for step in ast.walk(node) if (name := self.type_of(step))}
+        if not types and not _inverts(node):
+            return False
+        return not all(self._is_valid_in(node, name) for name in types | {"uint256"})
 
     def may_be_folded(self, node: ast.expr) -> bool:
         """Return whether the source compiler may have replaced an expression with its value."""
@@ -287,22 +315,22 @@ class Constants:
         )
 
 
-def _known_values(declared: dict[str, DeclaredConstant]) -> dict[str, int]:
-    return {name: known.value for name, known in declared.items() if known.value is not None}
+def _inverts(tree: ast.AST) -> bool:
+    return any(isinstance(node, ast.Invert) for node in ast.walk(tree))
 
 
 class _WithElements(ast.NodeTransformer):
     """Read the elements at fixed indexes of lists of constants as constants named like `L[0]`."""
 
-    def __init__(self, values: dict[str, int]) -> None:
-        self.values = values
+    def __init__(self, constants: Constants) -> None:
+        self.constants = constants
 
     def visit_Subscript(self, node: ast.Subscript) -> ast.expr:
         self.generic_visit(node)
-        index = folded_value(node.slice, self.values)
-        if isinstance(node.value, ast.Name) and index is not None:
-            name = f"{node.value.id}[{index}]"
-            if name in self.values or any(key.startswith(name + "[") for key in self.values):
+        if isinstance(node.value, ast.Name) and not self.constants.may_change_as_index(node.slice):
+            name = f"{node.value.id}[{self.constants.value(node.slice)}]"
+            values = self.constants.values
+            if name in values or any(key.startswith(name + "[") for key in values):
                 return ast.copy_location(ast.Name(name), node)
         return node
 
@@ -321,7 +349,7 @@ def correct_folded_operands(
     proposed = dict(zip(edits, fixes, strict=True))
     kept = dict(proposed)
     for parsed in _statements(rule_context, top_level=False):
-        statement = replace(parsed, tree=_WithElements(constants.values).visit(parsed.tree))
+        statement = replace(parsed, tree=_WithElements(constants).visit(parsed.tree))
         types = _Types(constants, statement, rule_context.facts)
         for expression in _expressions(statement.tree):
             decisions = [
@@ -330,6 +358,9 @@ def correct_folded_operands(
             ]
             # A correct cast could make the target accept what isn't settled beside it.
             if any(None in casts or (any(casts) and not replaced) for replaced, casts in decisions):
+                continue
+            # So could one beside an index that the target reads as another number.
+            if decisions and constants.may_change(expression):
                 continue
             for replaced, casts in decisions:
                 for edit in replaced:
@@ -449,8 +480,7 @@ def _casts(
         return {}
     if not group.varies and not replaced:
         # Its one result is the same at any width, unless `~` is in it.
-        inverted = any(isinstance(node, ast.Invert) for node in ast.walk(group.root))
-        return None if inverted else {}
+        return None if _inverts(group.root) else {}
     numbers, unknown = [], []
     target_type = types.of_target(group.root)
     variable_types: set[str | None] = set()
@@ -596,6 +626,8 @@ def _statements(rule_context: RuleContext, *, top_level: bool) -> Iterator[State
     source, offsets = lone_cr_as_lf(rule_context.source), rule_context.line_offsets
     for tokens in logical_statement_tokens(source):
         if top_level != (tokens[0].start[1] == 0):
+            continue
+        if any(t.type == tokenize.NUMBER and len(t.string) > _MAX_DIGITS for t in tokens):
             continue
         start = offsets[tokens[0].start[0] - 1] + tokens[0].start[1]
         python = list(source[start : offsets[tokens[-1].end[0] - 1] + tokens[-1].end[1]])

@@ -32,7 +32,7 @@ def test_fallback_fails_closed_and_bounds_work(expression):
     ("shift(A, 2)", 12), ("shift(A, -1)", 1), ("1 << 256", 0), ("~A", 2**256 - 4), ("len(A)", None),
 ])
 def test_folded_value_includes_builtins_and_bit_operators(expression, expected):
-    assert folded_value(ast.parse(expression, mode="eval").body, {"A": 3}) == expected
+    assert folded_value(ast.parse(expression, mode="eval").body, {"A": 3}, signed_invert=False) == expected
 
 
 def test_folded_invert_was_signed_before_0_3_8():
