@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from importlib.metadata import version
 
+import pytest
+
 from vyupgrade import __version__
 from vyupgrade.versions import (
     LEGACY_PRERELEASE_VERSIONS,
@@ -81,6 +83,28 @@ VERSION: constant(String[32]) = "# pragma version 0.4.2"
 
     assert infer_pragma(source) == "0.3.10"
     assert infer_pragma('''"""\n# @version 0.4.3\n"""\n''') is None
+
+
+@pytest.mark.parametrize(
+    ("line", "spec"),
+    [
+        ("#\u00a0@version 0.3.1", "0.3.1"),
+        ("# @version\u00a00.3.1", "0.3.1"),
+        ("#\u00a0pragma version >=0.4.0", ">=0.4.0"),
+        ("#\u2003pragma \u00a0version \u00a0>=0.4.0\u00a0", ">=0.4.0"),
+        ("\t#\t@version\t0.3.1\t", "0.3.1"),
+        ("#pragma \t version \t 0.4.0 ", "0.4.0"),
+        ("#\tpragma\tversion\t0.4.0", "0.4.0"),
+        ("#\u00a0pragma\tversion 0.4.0", None),
+        ("#\u00a0pragma version\t0.4.0", None),
+        ("# pragma\u00a0version 0.4.0", None),
+        ("# pragma version\u00a00.4.0", None),
+        ("# @version\u00a0", None),
+    ],
+)
+def test_infer_pragma_accepts_the_whitespace_vyper_strips(line: str, spec: str | None) -> None:
+    assert infer_pragma(f"{line}\nx: uint256\n") == spec
+    assert infer_pragma(f'NOTE: constant(String[99]) = """\n{line}\n"""\n') is None
 
 
 def test_source_validation_compiler_uses_newest_target_bounded_version() -> None:

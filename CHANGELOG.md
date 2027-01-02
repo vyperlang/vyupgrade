@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Read a version pragma with non-breaking or other Unicode spaces around the
+  version or after the `#`, as Vyper does, instead of treating the file as one
+  without a pragma.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

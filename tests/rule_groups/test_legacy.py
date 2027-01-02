@@ -277,16 +277,25 @@ def test_version_directive_edits_preserve_physical_source_lines(config, newline)
     assert apply_rules(body, config(**only_pragma)).source == "#pragma version 0.4.3" + newline + body
 
 
-def test_pragma_updates_existing_pragma_version(config) -> None:
-    source = """# pragma version 0.3.10
+@pytest.mark.parametrize(
+    "directive",
+    [
+        "# pragma version 0.3.10",
+        "#\u00a0pragma version 0.3.10",
+        "#\u00a0@version 0.3.10",
+        "# @version\u00a00.3.10",
+    ],
+)
+def test_pragma_updates_existing_pragma_version(config, directive: str) -> None:
+    body = """
 @external
 def f():
     pass
 """
 
-    result = apply_rules(source, config(target_version="0.4.3"))
+    result = apply_rules(directive + body, config(target_version="0.4.3"))
 
-    assert "#pragma version 0.4.3" in result.source
+    assert result.source == "#pragma version 0.4.3" + body
 
 
 def test_pragma_does_not_report_unchanged_fix(config) -> None:
