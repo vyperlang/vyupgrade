@@ -124,6 +124,8 @@ def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line
         f"A: constant(uint8) = max_value(uint{'9' * 4301})",
         f"A: constant(uint8[0x{'f' * 4000}]) = [1]",
         "L: constant(uint256[1]) = [1]\nA: constant(uint256) = B\nB: constant(uint256) = A + 1\nA: constant(uint256) = L[0]",
+        f"A: constant(uint256) = {'max(' * 180}1{', 1)' * 180}",
+        f"A: constant(uint256[{'(1 < ' * 195}1{')' * 195}]) = [1]",
     ],
 )
 def test_invalid_constants_are_left_to_the_compiler(config, declaration) -> None:

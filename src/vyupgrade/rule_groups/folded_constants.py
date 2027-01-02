@@ -6,7 +6,6 @@ import ast
 import re
 import tokenize
 from collections.abc import Iterator
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 
@@ -72,7 +71,7 @@ _FOLDED_BUILTINS = frozenset(
 )
 _ARITHMETIC = (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod, ast.Pow)
 # Deeper than source compilers accept, with no risk to Python's recursion limit.
-_MAX_DEPTH = 200
+_MAX_DEPTH = 150
 # Longer than any number in a valid contract, and short enough for Python to print.
 _MAX_DIGITS = 1000
 # Vyper's words that Python can't parse, and ones of the same length that it can.
@@ -180,18 +179,25 @@ class Constants:
                 constants.values[name] = value
 
         declarations = {
-            name: (type_name, value)
-            for name, type_name, value in _constant_declarations(rule_context)
+            name: (type_name, statement)
+            for name, type_name, statement in _constant_declarations(rule_context)
         }
         constants.changing.update(names - declarations.keys())
         # A constant can be declared after one that names it.
         known = None
         while known != (declared, constants.changing):
             known = dict(declared), set(constants.changing)
-            for name, (type_name, written) in declarations.items():
-                node = _WithElements(constants).visit(deepcopy(written))
+            for name, (type_name, statement) in declarations.items():
+                # Parsed again, since `_WithElements` changes what it reads.
+                value = ast.parse(statement.text).body[0].value
+                # An earlier rule may have cast the value to the declared type.
+                match value:
+                    case ast.Call(func=ast.Name(id="convert"), args=[converted, *_]):
+                        value = converted
+                inverts = _inverts(value)
+                node = _WithElements(constants).visit(value)
                 if constants.may_change(node) or (
-                    _inverts(written)
+                    inverts
                     and (not constants.limits_keep_type or constants.may_change_as_index(node))
                 ):
                     constants.changing.add(name)
@@ -313,23 +319,17 @@ class Constants:
 
 def _constant_declarations(
     rule_context: RuleContext,
-) -> Iterator[tuple[str, str | None, ast.expr]]:
-    """Yield the name, the integer type if it has one, and the value of each constant."""
+) -> Iterator[tuple[str, str | None, Statement]]:
+    """Yield the name, the integer type if it has one, and the statement of each constant."""
     for statement in _statements(rule_context, top_level=True):
         match statement.tree.body:
-            case [ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value)] if (
-                value is not None
-            ):
+            case [ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=ast.expr())]:
                 declaration = re.match(
                     r"(?:public\()?constant\((?:(?:DynArray\[)?(u?int\d+)\b)?",
                     ast.unparse(annotation),
                 )
-                # An earlier rule may have cast the value to the declared type.
-                match value:
-                    case ast.Call(func=ast.Name(id="convert"), args=[converted, *_]):
-                        value = converted
                 if declaration:
-                    yield name, declaration[1], value
+                    yield name, declaration[1], statement
 
 
 def _inverts(tree: ast.AST) -> bool:
@@ -658,7 +658,7 @@ def _statements(rule_context: RuleContext, *, top_level: bool) -> Iterator[State
         text = "".join(python) + ("\n    pass" if tokens[-1].string == ":" else "")
         try:
             tree = ast.parse(text)
-        except (SyntaxError, ValueError, RecursionError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             continue
         if _depth(tree) > _MAX_DEPTH:
             continue
