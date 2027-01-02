@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Cast a constant to the type of the variable beside it, never the variable
+  (`VY052`). `1 <= (n * WIDE)` with a `uint8` `n` became
+  `1 <= (convert(n, uint256) * WIDE)`, which dropped an overflow revert. It is now
+  `1 <= (n * convert(WIDE, uint8))`.
+- Keep the number that source compilers below `0.4.0` folded an operand of
+  constants into (`VY052`). Casting each name in `x *= (A - B) + C` could revert
+  where the folded number was valid. The operand is now cast as a whole, or
+  replaced by its number when no cast keeps it.
+- Leave an expression for the target compiler to refuse when the width of a folded
+  call in it isn't known, as in `n + as_wei_value(7, "wei")` with a `uint8` `n`
+  and a constant beside it (`VY052`). The variable was widened before.
+
 ## 0.11.0 - 2026-11-18
 
 - JSON report schema `7` moves declared sources and resolved packages into

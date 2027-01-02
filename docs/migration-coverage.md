@@ -232,7 +232,12 @@ modern Python interpreter.
 - Signed constants in unsigned arithmetic: `VY052` converts known signed global
   constants, such as old `N_COINS: constant(int128)` values, inside `uint256`
   arithmetic expressions. It also casts signed operands of `unsafe_sub(...)`
-  when the call is used as an unsigned array index.
+  when the call is used as an unsigned array index. Outside indexes, a constant
+  takes the type of the variable beside it, and the variable is never widened.
+  Source compilers below `0.4.0` folded an operand made only of constants, so
+  `VY052` casts it name by name or as a whole, or writes its number, whichever
+  keeps the folded value. Where the operands' width isn't known, the earlier casts
+  stay as they are.
 - Dynamic `Bytes[N]` declarations and call arguments initialized from hex byte
   literals: `VY053` rewrites the literal to a byte string form accepted by
   modern Vyper.

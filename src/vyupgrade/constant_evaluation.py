@@ -48,7 +48,14 @@ def _bounded(value: int | None) -> int | None:
     return value if type(value) is int and value.bit_length() <= _MAX_BITS else None
 
 
-def _eval_integer_ast(node: ast.AST, values: dict[str, int]) -> int | None:
+def folded_value(node: ast.AST, values: dict[str, int]) -> int | None:
+    """Evaluate what source compilers below 0.4.0 fold, built-ins and bit operators included."""
+    return _eval_integer_ast(node, values, fold_builtins=True)
+
+
+def _eval_integer_ast(
+    node: ast.AST, values: dict[str, int], *, fold_builtins: bool = False
+) -> int | None:
     if isinstance(node, ast.Constant):
         return _bounded(node.value)
     if (
@@ -72,20 +79,64 @@ def _eval_integer_ast(node: ast.AST, values: dict[str, int]) -> int | None:
     if isinstance(node, ast.Name):
         return _bounded(values.get(node.id))
     if isinstance(node, ast.UnaryOp):
-        operand = _eval_integer_ast(node.operand, values)
+        operand = _eval_integer_ast(node.operand, values, fold_builtins=fold_builtins)
         if operand is not None:
             if isinstance(node.op, ast.USub):
                 return -operand
             if isinstance(node.op, ast.UAdd):
                 return operand
         return None
+    if fold_builtins and isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        match node:
+            case ast.Call(
+                func=ast.Name(id="len"), args=[ast.Constant(value=str() | bytes() as text)]
+            ):
+                return len(text)
+        arguments = [folded_value(argument, values) for argument in node.args]
+        return _eval_builtin(node.func.id, arguments) if None not in arguments else None
     if not isinstance(node, ast.BinOp):
         return None
-    left = _eval_integer_ast(node.left, values)
-    right = _eval_integer_ast(node.right, values)
+    left = _eval_integer_ast(node.left, values, fold_builtins=fold_builtins)
+    right = _eval_integer_ast(node.right, values, fold_builtins=fold_builtins)
     if left is None or right is None:
         return None
+    if fold_builtins and isinstance(node.op, tuple(_BIT_OPERATORS)):
+        return _eval_builtin(_BIT_OPERATORS[type(node.op)], [left, right])
     return eval_integer_binary(type(node.op).__name__, left, right)
+
+
+_BIT_OPERATORS = {
+    ast.BitAnd: "bitwise_and",
+    ast.BitOr: "bitwise_or",
+    ast.BitXor: "bitwise_xor",
+    ast.LShift: "shift",
+    ast.RShift: "shift_right",
+}
+
+
+def _eval_builtin(name: str, arguments: list[int | None]) -> int | None:
+    match name, arguments:
+        case "abs", [value]:
+            return abs(value)
+        case "max", [_, _]:
+            return max(arguments)
+        case "min", [_, _]:
+            return min(arguments)
+        case "bitwise_and", [left, right]:
+            return left & right
+        case "bitwise_or", [left, right]:
+            return left | right
+        case "bitwise_xor", [left, right]:
+            return left ^ right
+        case "bitwise_not", [value] if 0 <= value < 2**256:
+            return 2**256 - 1 - value
+        case "shift", [value, bits] if bits < 0:
+            return _eval_builtin("shift_right", [value, -bits])
+        case "shift", [value, bits] if value >= 0 and bits <= 256:
+            return (value << bits) % 2**256
+        case "shift_right", [value, bits] if 0 <= bits <= 256:
+            return value >> bits
+    return None
 
 
 def eval_integer_binary(operator: str, left: int, right: int) -> int | None:

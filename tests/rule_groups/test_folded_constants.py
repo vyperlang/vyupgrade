@@ -1,0 +1,88 @@
+import pytest
+
+from vyupgrade.rules import apply_rules
+
+CONSTANTS = """
+SMALL: constant(uint8) = 100
+SIGNED: constant(int8) = 100
+WIDE: constant(uint256) = 7
+TWO: constant(int256) = 2
+THREE: constant(int256) = 3
+SEVEN: constant(int256) = 7
+UNKNOWN: constant(uint256) = as_wei_value(7, "wei")
+LIST: constant(uint8[2]) = [100, 2]
+"""
+
+
+def _migrated_line(config, line: str, version: str) -> str:
+    source = f"""# @version {version}
+{CONSTANTS}
+x: uint256
+
+@external
+def f(n: uint8, i: int256, u: uint256) -> int256:
+    {line}
+    return 0
+"""
+    result = apply_rules(source, config())
+    assert apply_rules(result.source, config()).source == result.source
+    return result.source.split("-> int256:\n")[1].removesuffix("    return 0\n").strip()
+
+
+@pytest.mark.parametrize(
+    ("version", "line", "expected"),
+    [
+        # A variable keeps its width, so its arithmetic still reverts.
+        ("0.3.1", "assert 1 <= (n * WIDE)", "assert 1 <= (n * convert(WIDE, uint8))"),
+        ("0.3.10", "assert 1 <= (n * (WIDE + 1))", "assert 1 <= (n * (convert(WIDE, uint8) + 1))"),
+        ("0.3.10", "assert 1 <= (n * UNKNOWN)", "assert 1 <= (n * convert(UNKNOWN, uint8))"),
+        # So does one in a one-line `if`.
+        ("0.3.1", "if 1 <= (n * WIDE): self.x = 1", "if 1 <= (n * convert(WIDE, uint8)): self.x = 1"),
+        # A part below zero was folded, so the whole operand is cast.
+        (
+            "0.3.10",
+            "self.x *= (TWO - max(THREE, 3)) + max(SEVEN, TWO)",
+            "self.x *= convert((TWO - max(THREE, 3)) + max(SEVEN, TWO), uint256)",
+        ),
+        # No cast keeps the number of an operand with two types, one step of which is too big.
+        ("0.3.10", "assert n <= SMALL * 3 - (WIDE + 93)", "assert n <= 200"),
+        # Numbers alone had the smallest type that holds them, here int8.
+        (
+            "0.3.10",
+            "return convert((SMALL + 0 if i > 0 and n == SMALL else 3) + 100, int256)",
+            "return convert((100 if i > 0 and n == SMALL else 3) + 100, int256)",
+        ),
+        (
+            "0.3.10",
+            "assert 1 <= (n + len(b'ab') * (WIDE + 0))",
+            "assert 1 <= (n + convert(len(b'ab') * (WIDE + 0), uint8))",
+        ),
+    ],
+)
+def test_constants_take_the_type_beside_them(config, version, line, expected) -> None:
+    assert _migrated_line(config, line, version) == expected
+
+
+@pytest.mark.parametrize(
+    ("version", "line", "unchanged"),
+    [
+        # The width of the sum isn't known, so the condition isn't corrected on its own.
+        (
+            "0.3.10",
+            "return convert((len(method_id('f()')) if i > 0 and n == SMALL else 0) + 127, int256)",
+            "convert(SMALL, int256)",
+        ),
+        # A folded call doesn't tell the type of the constants beside it.
+        ("0.3.10", "t: int256 = 1 if unsafe_add(SMALL + 0, len(uint2str(1))) > 0 else 0", "convert(SMALL, int256)"),
+        # Before 0.3.4, numbers alone had 256 bits.
+        ("0.3.3", "t: int256 = 1 if unsafe_add(SMALL + 0, 50) > 0 else 0", "convert(SMALL, int256)"),
+    ],
+)
+def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line, unchanged) -> None:
+    assert unchanged in _migrated_line(config, line, version)
+
+
+def test_invalid_constant_conversion_is_left_to_the_compiler(config) -> None:
+    source = "# @version 0.3.10\nA: constant(uint8) = convert()\n"
+
+    assert "convert()" in apply_rules(source, config()).source
