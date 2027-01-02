@@ -6,6 +6,7 @@ import ast
 import re
 import tokenize
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 
@@ -135,7 +136,7 @@ class Constants:
     names: frozenset[str]
     version: VyperVersion | None
     values: dict[str, int] = field(default_factory=dict)
-    # Those, lists included, whose declaration the target may compute as another number.
+    # Those whose declaration the target may compute as another value, or that weren't read.
     changing: set[str] = field(default_factory=set)
 
     @property
@@ -169,37 +170,33 @@ class Constants:
                 for index, element in enumerate(node.elts):
                     add(f"{name}[{index}]", type_name, element)
                 return
-            node = _WithElements(constants).visit(node)
             value = values.get(name)
             if value is None:
                 value = constants.value(node)
             if value is not None and not integer_value_fits_type(value, type_name):
                 value = None
-            if constants.may_change(node) or (
-                _inverts(node) and constants.may_change_as_index(node)
-            ):
-                constants.changing.add(name.partition("[")[0])
             declared[name] = DeclaredConstant(type_name, value, value is not None and keeps(node))
             if value is not None:
                 constants.values[name] = value
 
-        for statement in _statements(rule_context, top_level=True):
-            match statement.tree:
-                case ast.Module(
-                    body=[
-                        ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value)
-                    ]
-                ) if value is not None:
-                    text = ast.unparse(annotation)
-                    match = re.fullmatch(
-                        r"(?:public\()?constant\((?:DynArray\[)?(u?int\d+)\b.*", text
-                    )
-                    # An earlier rule may have cast the value to the declared type.
-                    match value:
-                        case ast.Call(func=ast.Name(id="convert"), args=[converted, *_]):
-                            value = converted
-                    if match:
-                        add(name, match[1], value)
+        declarations = {
+            name: (type_name, value)
+            for name, type_name, value in _constant_declarations(rule_context)
+        }
+        constants.changing.update(names - declarations.keys())
+        # A constant can be declared after one that names it.
+        known = None
+        while known != (declared, constants.changing):
+            known = dict(declared), set(constants.changing)
+            for name, (type_name, written) in declarations.items():
+                node = _WithElements(constants).visit(deepcopy(written))
+                if constants.may_change(node) or (
+                    _inverts(written)
+                    and (not constants.limits_keep_type or constants.may_change_as_index(node))
+                ):
+                    constants.changing.add(name)
+                if type_name is not None:
+                    add(name, type_name, node)
         return constants
 
     def value(self, node: ast.expr) -> int | None:
@@ -216,10 +213,12 @@ class Constants:
 
     def may_change_as_index(self, node: ast.AST) -> bool:
         """Return whether a folded part has a step that its types or `uint256` can't hold."""
-        if isinstance(node, ast.Name) or not isinstance(node, ast.expr):
+        if isinstance(node, ast.Name):
             return False
         if not self.may_be_folded(node):
-            return any(map(self.may_change_as_index, ast.iter_child_nodes(node)))
+            return _computes_numbers_alone(node, self) or any(
+                map(self.may_change_as_index, ast.iter_child_nodes(node))
+            )
         types = {name for step in ast.walk(node) if (name := self.type_of(step))}
         if not types and not _inverts(node):
             return False
@@ -310,6 +309,27 @@ class Constants:
             and integer_value_fits_type(value, type_name)
             and all(self._is_valid_in(step, type_name) for step in steps)
         )
+
+
+def _constant_declarations(
+    rule_context: RuleContext,
+) -> Iterator[tuple[str, str | None, ast.expr]]:
+    """Yield the name, the integer type if it has one, and the value of each constant."""
+    for statement in _statements(rule_context, top_level=True):
+        match statement.tree.body:
+            case [ast.AnnAssign(target=ast.Name(id=name), annotation=annotation, value=value)] if (
+                value is not None
+            ):
+                declaration = re.match(
+                    r"(?:public\()?constant\((?:(?:DynArray\[)?(u?int\d+)\b)?",
+                    ast.unparse(annotation),
+                )
+                # An earlier rule may have cast the value to the declared type.
+                match value:
+                    case ast.Call(func=ast.Name(id="convert"), args=[converted, *_]):
+                        value = converted
+                if declaration:
+                    yield name, declaration[1], value
 
 
 def _inverts(tree: ast.AST) -> bool:
@@ -497,7 +517,8 @@ def _casts(
     if len(group_types) > 1:
         group_types.discard(None)
     # The target types a folded call by itself, so only a variable tells what type it had.
-    if unknown and not variable_types - {None}:
+    # It may also give `~` another value.
+    if unknown and (not variable_types - {None} or any(map(_inverts, unknown))):
         return None
     if not group_types and not group.varies:
         # Nothing but the edits tells the type of an argument or a returned value.

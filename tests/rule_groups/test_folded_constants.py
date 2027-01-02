@@ -14,6 +14,13 @@ LIST: constant(uint8[2]) = [100, 2]
 INVERTED: constant(uint256) = ~5 % 3
 WIDE_LIST: constant(uint256[2]) = [10, 20]
 INVERTED_LIST: constant(uint256[2]) = [~5 % 3, 2]
+struct Pair:
+    a: uint256
+    b: uint256
+INVERTED_BOOL: constant(bool) = ~0 < 5
+INVERTED_PAIR: constant(Pair) = Pair({a: ~5 % 3, b: 2})
+EARLY: constant(uint256) = LATE + 1
+LATE: constant(uint256) = ~5 % 3
 """
 
 
@@ -97,6 +104,11 @@ def test_constants_take_the_type_beside_them(config, version, line, expected) ->
         ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + INVERTED", "convert(THREE, uint256)"),
         ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + WIDE_LIST[INVERTED % 3]", "convert(THREE, uint256)"),
         ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + 3 + INVERTED_LIST[u] % 3", "convert(THREE, uint256)"),
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + THREE + convert(INVERTED_BOOL, uint256)", "convert(THREE, uint256)"),
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + THREE + u + INVERTED_PAIR.a", "convert(THREE, uint256)"),
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + THREE + u + EARLY", "convert(THREE, uint256)"),
+        ("0.3.7", "self.x *= (TWO - max(THREE, 3)) + THREE + u + ~5 % as_wei_value(3, 'wei')", "convert(THREE, uint256)"),
+        ("0.3.3", "self.x *= (TWO - max(THREE, 3)) + THREE + WIDE_LIST[convert(unsafe_mul(100, 3), uint128) % 3]", "convert(THREE, uint256)"),
     ],
 )
 def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line, unchanged) -> None:
@@ -111,6 +123,7 @@ def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line
         f"A: constant(uint{'9' * 4301}) = 1",
         f"A: constant(uint8) = max_value(uint{'9' * 4301})",
         f"A: constant(uint8[0x{'f' * 4000}]) = [1]",
+        "L: constant(uint256[1]) = [1]\nA: constant(uint256) = B\nB: constant(uint256) = A + 1\nA: constant(uint256) = L[0]",
     ],
 )
 def test_invalid_constants_are_left_to_the_compiler(config, declaration) -> None:
