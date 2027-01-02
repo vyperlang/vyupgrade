@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from functools import partial
 
 from .ast_facts import integer_constants as ast_integer_constants
 from .source import code_mask, span_is_code
@@ -48,14 +49,29 @@ def _bounded(value: int | None) -> int | None:
     return value if type(value) is int and value.bit_length() <= _MAX_BITS else None
 
 
-def folded_value(node: ast.AST, values: dict[str, int]) -> int | None:
-    """Evaluate what source compilers below 0.4.0 fold, built-ins and bit operators included."""
-    return _eval_integer_ast(node, values, fold_builtins=True)
+def folded_value(
+    node: ast.AST, values: dict[str, int], *, signed_invert: bool = False
+) -> int | None:
+    """Evaluate what source compilers below 0.4.0 fold, built-ins and bit operators included.
+
+    Before 0.3.8, they folded `~7` to -8.
+    """
+    return _eval_integer_ast(node, values, fold_builtins=True, signed_invert=signed_invert)
 
 
 def _eval_integer_ast(
-    node: ast.AST, values: dict[str, int], *, fold_builtins: bool = False
+    node: ast.AST,
+    values: dict[str, int],
+    *,
+    fold_builtins: bool = False,
+    signed_invert: bool = False,
 ) -> int | None:
+    evaluate = partial(
+        _eval_integer_ast,
+        values=values,
+        fold_builtins=fold_builtins,
+        signed_invert=signed_invert,
+    )
     if isinstance(node, ast.Constant):
         return _bounded(node.value)
     if (
@@ -79,12 +95,14 @@ def _eval_integer_ast(
     if isinstance(node, ast.Name):
         return _bounded(values.get(node.id))
     if isinstance(node, ast.UnaryOp):
-        operand = _eval_integer_ast(node.operand, values, fold_builtins=fold_builtins)
+        operand = evaluate(node.operand)
         if operand is not None:
             if isinstance(node.op, ast.USub):
                 return -operand
             if isinstance(node.op, ast.UAdd):
                 return operand
+            if fold_builtins and isinstance(node.op, ast.Invert):
+                return ~operand if signed_invert else _eval_builtin("bitwise_not", [operand])
         return None
     if fold_builtins and isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         match node:
@@ -92,12 +110,12 @@ def _eval_integer_ast(
                 func=ast.Name(id="len"), args=[ast.Constant(value=str() | bytes() as text)]
             ):
                 return len(text)
-        arguments = [folded_value(argument, values) for argument in node.args]
+        arguments = [evaluate(argument) for argument in node.args]
         return _eval_builtin(node.func.id, arguments) if None not in arguments else None
     if not isinstance(node, ast.BinOp):
         return None
-    left = _eval_integer_ast(node.left, values, fold_builtins=fold_builtins)
-    right = _eval_integer_ast(node.right, values, fold_builtins=fold_builtins)
+    left = evaluate(node.left)
+    right = evaluate(node.right)
     if left is None or right is None:
         return None
     if fold_builtins and isinstance(node.op, tuple(_BIT_OPERATORS)):

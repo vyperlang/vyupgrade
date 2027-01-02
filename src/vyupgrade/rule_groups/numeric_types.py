@@ -40,6 +40,8 @@ def integer_value_fits_type(value: int, type_name: str) -> bool:
     if match is None:
         return False
     bits = int(match.group(2))
+    if not 8 <= bits <= 256 or bits % 8:
+        return False
     if match.group(1):
         return 0 <= value < 2**bits
     return -(2 ** (bits - 1)) <= value < 2 ** (bits - 1)

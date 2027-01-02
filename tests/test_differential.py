@@ -159,6 +159,18 @@ def wrapped_if_positive(x: int256) -> int256:
         assert [_outcome(d, signature, *arguments) for d in deployments] == [expected] * 2
 
 
+def test_constant_operands_follow_the_compiler_that_a_range_resolves_to(tmp_path):
+    # 0.3.7 folds LOWEST to a bare 0, 0.3.10 keeps its type.
+    deployments = _migration_pair(tmp_path, """# @version ^0.3.7
+LOWEST: constant(uint16) = min_value(uint16)
+
+@external
+def f(x: int256) -> int256:
+    return convert((unsafe_add(LOWEST, 100) if x > 0 else 0) + 100, int256)
+""")
+    assert [_call(deployment, "f(int256)", 1) for deployment in deployments] == [200, 200]
+
+
 def _legacy_shift(x: int, n: int) -> int:
     """Reference model of legacy shift(): ``if slt(n, 0) then gshr(0 - n, x) else shl(n, x)``."""
     word = n % 2**256

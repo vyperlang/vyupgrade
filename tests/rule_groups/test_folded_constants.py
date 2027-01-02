@@ -57,6 +57,15 @@ def f(n: uint8, i: int256, u: uint256) -> int256:
             "assert 1 <= (n + len(b'ab') * (WIDE + 0))",
             "assert 1 <= (n + convert(len(b'ab') * (WIDE + 0), uint8))",
         ),
+        # Numbers that need no cast don't keep the product from being corrected.
+        (
+            "0.3.1",
+            "assert 1 <= (n * WIDE) and 1 + 1 == 2",
+            "assert 1 <= (n * convert(WIDE, uint8)) and 1 + 1 == 2",
+        ),
+        # `~7` was 2**256 - 8 from 0.3.8, and -8 before.
+        ("0.3.10", "self.x *= (TWO - max(THREE, 3)) + (~SEVEN & 15)", "self.x *= 7"),
+        ("0.3.7", "assert i < ~SEVEN + WIDE", "assert i < (-1)"),
     ],
 )
 def test_constants_take_the_type_beside_them(config, version, line, expected) -> None:
@@ -83,7 +92,10 @@ def test_unknown_widths_keep_casts_that_the_target_refuses(config, version, line
     assert unchanged in _migrated_line(config, line, version)
 
 
-def test_invalid_constant_conversion_is_left_to_the_compiler(config) -> None:
-    source = "# @version 0.3.10\nA: constant(uint8) = convert()\n"
+@pytest.mark.parametrize(
+    "declaration", ["A: constant(uint8) = convert()", f"A: constant(uint{2**64}) = 1"]
+)
+def test_invalid_constants_are_left_to_the_compiler(config, declaration) -> None:
+    source = f"# @version 0.3.10\n{declaration}\n"
 
-    assert "convert()" in apply_rules(source, config()).source
+    assert declaration in apply_rules(source, config()).source

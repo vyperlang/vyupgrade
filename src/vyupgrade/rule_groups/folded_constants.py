@@ -20,6 +20,7 @@ from ..source import (
     logical_statement_tokens,
     lone_cr_as_lf,
 )
+from ..versions import VyperVersion
 from .numeric_types import (
     integer_value_fits_type,
     is_signed_integer_type,
@@ -129,26 +130,37 @@ class Constants:
     declared: dict[str, DeclaredConstant]
     # Every constant of the module, of any type.
     names: frozenset[str]
-    keeps_types: bool
-    limits_keep_type: bool
+    version: VyperVersion | None
+
+    @property
+    def keeps_types(self) -> bool:
+        return self.version is not None and self.version >= VyperVersion("0.3.4")
+
+    @property
+    def limits_keep_type(self) -> bool:
+        return self.version is not None and self.version >= VyperVersion("0.3.8")
 
     @cached_property
     def values(self) -> dict[str, int]:
         return _known_values(self.declared)
 
     @classmethod
-    def of(cls, rule_context: RuleContext, values: dict[str, int]) -> Constants:
-        crosses = rule_context.migration.crosses
-        keeps_types, limits_keep_type = not crosses("0.3.4"), not crosses("0.3.8")
+    def of(
+        cls, rule_context: RuleContext, values: dict[str, int], version: VyperVersion | None
+    ) -> Constants:
+        names = frozenset(
+            name for name, kind in rule_context.facts.global_vars.items() if "constant" in kind
+        )
         declared: dict[str, DeclaredConstant] = {}
+        constants = cls(declared, names, version)
 
         def keeps(node: ast.expr) -> bool:
             match node:
                 case ast.Name(id=name):
                     return name in declared and declared[name].keeps_type
                 case ast.Call(func=ast.Name(id=name)):
-                    return name in _TYPE_LIMITS and limits_keep_type
-            return keeps_types
+                    return name in _TYPE_LIMITS and constants.limits_keep_type
+            return constants.keeps_types
 
         def add(name: str, type_name: str, node: ast.expr) -> None:
             if isinstance(node, ast.List):
@@ -156,7 +168,9 @@ class Constants:
                     add(f"{name}[{index}]", type_name, element)
                 return
             known = _known_values(declared)
-            value = values.get(name, folded_value(_WithElements(known).visit(node), known))
+            value = values.get(name)
+            if value is None:
+                value = constants.fold(_WithElements(known).visit(node), known)
             if value is not None and not integer_value_fits_type(value, type_name):
                 value = None
             declared[name] = DeclaredConstant(type_name, value, value is not None and keeps(node))
@@ -178,13 +192,13 @@ class Constants:
                             value = converted
                     if match:
                         add(name, match[1], value)
-        names = frozenset(
-            name for name, kind in rule_context.facts.global_vars.items() if "constant" in kind
-        )
-        return cls(declared, names, keeps_types, limits_keep_type)
+        return constants
+
+    def fold(self, node: ast.expr, values: dict[str, int]) -> int | None:
+        return folded_value(node, values, signed_invert=not self.limits_keep_type)
 
     def value(self, node: ast.expr) -> int | None:
-        return folded_value(node, self.values)
+        return self.fold(node, self.values)
 
     def may_be_folded(self, node: ast.expr) -> bool:
         """Return whether the source compiler may have replaced an expression with its value."""
@@ -253,7 +267,9 @@ class Constants:
                 steps = [left, right]
             case ast.Call(func=ast.Name(id="max" | "min"), args=steps):
                 pass
-            case ast.UnaryOp(operand=operand) if is_signed_integer_type(type_name):
+            case ast.UnaryOp(op=ast.USub(), operand=operand) if is_signed_integer_type(type_name):
+                steps = [operand]
+            case ast.UnaryOp(op=ast.Invert(), operand=operand) if type_name == "uint256":
                 steps = [operand]
             case ast.Constant() | ast.Name():
                 steps = []
@@ -298,7 +314,10 @@ def correct_folded_operands(
 
     It gave the number the type of the variables beside it, so those are never cast.
     """
-    constants = Constants.of(rule_context, values)
+    version = rule_context.compiler_facts.version or rule_context.migration.source_floor
+    if version is not None and version >= VyperVersion("0.4.0"):
+        return edits, fixes
+    constants = Constants.of(rule_context, values, version)
     proposed = dict(zip(edits, fixes, strict=True))
     kept = dict(proposed)
     for parsed in _statements(rule_context, top_level=False):
@@ -428,6 +447,10 @@ def _casts(
     constants, statement = types.constants, types.statement
     if not any(map(constants.may_be_folded, group.operands)):
         return {}
+    if not group.varies and not replaced:
+        # Its one result is the same at any width, unless `~` is in it.
+        inverted = any(isinstance(node, ast.Invert) for node in ast.walk(group.root))
+        return None if inverted else {}
     numbers, unknown = [], []
     target_type = types.of_target(group.root)
     variable_types: set[str | None] = set()
@@ -448,7 +471,7 @@ def _casts(
         group_types.discard(None)
     # The target types a folded call by itself, so only a variable tells what type it had.
     if unknown and not variable_types - {None}:
-        return None if group.varies or replaced else {}
+        return None
     if not group_types and not group.varies:
         # Nothing but the edits tells the type of an argument or a returned value.
         cast_types = {_cast_type(edit) for edit in replaced} - {None}
